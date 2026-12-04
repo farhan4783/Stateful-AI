@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aura — Affective Conversational AI</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar: Sessions & Controls -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-dot" id="brandDot"></div>
+        <div>
+          <h1>Aura</h1>
+          <span>Affective Middleware v0.1</span>
+        </div>
+      </div>
+
+      <button class="btn-primary full-width" id="newChatBtn">+ New Conversation</button>
+
+      <div class="section-label">Conversations</div>
+      <div class="session-list" id="sessionList"></div>
+
+      <div class="sidebar-footer">
+        <button class="btn-secondary full-width" id="exportBtn" title="Export session as Phase-2 SFT JSONL">
+          Export SFT Dataset (.jsonl)
+        </button>
+        <button class="btn-ghost full-width" id="settingsBtn">
+          Provider &amp; API Settings
+        </button>
+      </div>
+    </aside>
+
+    <!-- Center Chat Area -->
+    <main class="chat-panel">
+      <header class="chat-header">
+        <div class="header-identity">
+          <div class="mini-aura" id="miniAura"></div>
+          <div>
+            <div class="chat-title" id="chatTitle">Aura</div>
+            <div class="chat-subtitle" id="chatSubtitle">Chill / Grounded • Demo Mode</div>
+          </div>
+        </div>
+        <div class="header-badges">
+          <span class="pill" id="providerBadge">provider: demo</span>
+          <span class="pill" id="rapportBadge">Rapport: 0.25</span>
+        </div>
+      </header>
+
+      <div class="messages-container" id="messagesContainer">
+        <div class="empty-state" id="emptyState">
+          <div class="empty-orb"></div>
+          <h2>Talk to Aura like a real human</h2>
+          <p>
+            Unlike stateless bots, Aura tracks continuous <strong>PAD emotions</strong> (Pleasure, Arousal, Dominance),
+            emotional inertia, rapport closeness, and natural texting emoji grammar.
+          </p>
+          <div class="quick-prompts">
+            <button class="chip" data-msg="hey! how's the vibe today?">hey! how's the vibe today?</button>
+            <button class="chip" data-msg="BRO I JUST PASSED MY FINAL EXAM!!">BRO I JUST PASSED MY FINAL EXAM!!</button>
+            <button class="chip" data-msg="ugh rough day at work, my boss blamed me for something I didn't do">rough day at work...</button>
+            <button class="chip" data-msg="nah you did not just say that 💀">playful banter 💀</button>
+            <button class="chip" data-msg="Explain how Python asyncio event loops work in technical detail.">serious technical question</button>
+          </div>
+        </div>
+      </div>
+
+      <form class="composer" id="chatForm">
+        <textarea
+          id="messageInput"
+          rows="1"
+          placeholder="Text Aura anything..."
+          autocomplete="off"
+        ></textarea>
+        <button type="submit" class="send-btn" id="sendBtn">Send</button>
+      </form>
+    </main>
+
+    <!-- Right Telemetry Panel: Mood Aura & PAD Physics -->
+    <aside class="telemetry-panel">
+      <div class="aura-card">
+        <div class="aura-orb-wrapper">
+          <div class="aura-glow" id="auraGlow"></div>
+          <div class="aura-orb" id="auraOrb"></div>
+        </div>
+        <div class="archetype-name" id="archetypeLabel">Chill / Grounded</div>
+        <div class="archetype-emojis" id="preferredEmojis">😌 ☕ 👌 🙂</div>
+      </div>
+
+      <div class="telemetry-card">
+        <div class="card-title">PAD Emotion Vector</div>
+
+        <div class="meter-row">
+          <div class="meter-head">
+            <span>Pleasure (P)</span>
+            <span id="valP">+0.30</span>
+          </div>
+          <div class="meter-track"><div class="meter-fill" id="barP"></div></div>
+        </div>
+
+        <div class="meter-row">
+          <div class="meter-head">
+            <span>Arousal (A)</span>
+            <span id="valA">-0.15</span>
+          </div>
+          <div class="meter-track"><div class="meter-fill" id="barA"></div></div>
+        </div>
+
+        <div class="meter-row">
+          <div class="meter-head">
+            <span>Dominance (D)</span>
+            <span id="valD">+0.10</span>
+          </div>
+          <div class="meter-track"><div class="meter-fill" id="barD"></div></div>
+        </div>
+      </div>
+
+      <div class="telemetry-card">
+        <div class="card-title">Relationship Rapport</div>
+        <div class="meter-head">
+          <span id="rapportTierLabel">Acquaintance</span>
+          <span id="rapportScore">0.25 / 1.00</span>
+        </div>
+        <div class="meter-track">
+          <div class="meter-fill rapport-fill" id="barRapport"></div>
+        </div>
+      </div>
+
+      <div class="telemetry-card">
+        <div class="card-title">Last Turn Stimulus</div>
+        <div class="stimulus-grid" id="stimulusInfo">
+          <div><span>Intent:</span> <strong id="stimIntent">—</strong></div>
+          <div><span>Mode:</span> <strong id="stimMode">—</strong></div>
+          <div class="stim-reason" id="stimReason">Waiting for first message...</div>
+        </div>
+      </div>
+
+      <div class="telemetry-card">
+        <button class="btn-ghost small full-width" id="togglePromptBtn">
+          Inspect Compiled System Prompt
+        </button>
+        <pre class="prompt-inspector hidden" id="promptInspector"></pre>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Provider Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>LLM Provider &amp; Middleware Settings</h3>
+        <button class="icon-btn" id="closeSettingsBtn">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label>
+          <span>Provider</span>
+          <select id="cfgProvider">
+            <option value="demo">Built-in Expressive Demo (No API Key)</option>
+            <option value="gemini">Google Gemini (gemini-2.0-flash)</option>
+            <option value="openai">OpenAI (gpt-4o-mini / gpt-4o)</option>
+            <option value="anthropic">Anthropic Claude (claude-3-5-sonnet)</option>
+            <option value="ollama">Ollama Local (qwen2.5 / llama3.3)</option>
+          </select>
+        </label>
+        <label>
+          <span>Model Override (optional)</span>
+          <input type="text" id="cfgModel" placeholder="Leave blank for provider default" />
+        </label>
+        <label>
+          <span>API Key (stored locally in your browser)</span>
+          <input type="password" id="cfgApiKey" placeholder="sk-... or AIza..." />
+        </label>
+        <label>
+          <span>Base URL (Ollama or custom OpenAI-compatible endpoint)</span>
+          <input type="text" id="cfgBaseUrl" placeholder="http://localhost:11434" />
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-secondary" id="clearSettingsBtn">Reset to Demo</button>
+        <button class="btn-primary" id="saveSettingsBtn">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

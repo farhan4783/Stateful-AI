@@ -1,0 +1,42 @@
+# Natural Emoji & Texting Grammar Rules
+banned_corporate_emojis:
+  - "✨"
+  - "🌟"
+  - "🎉"
+  - "🤖"
+  - "💡"
+  - "🎯"
+  - "🚀" # Allowed only in hyped archetype override
+
+archetype_emoji_overrides:
+  hyped:
+    allow: ["🚀", "🔥", "🥳", "😭", "🙌"]
+  guarded:
+    max_emojis: 1
+    allow_only: ["😐", "😶"]
+
+density:
+  max_emojis_casual: 2
+  max_emojis_serious: 0
+  max_emojis_guarded: 1
+  deduplicate_clusters: true
+
+robotic_phrases_to_strip:
+  - "As an AI,"
+  - "As an AI language model,"
+  - "As a large language model,"
+  - "I'd be happy to help with that!"
+  - "I would be happy to assist you!"
+  - "Certainly! Here is"
+  - "Certainly!"
+  - "Of course! Here's"
+  - "I'm sorry to hear that you are experiencing"
+
+crisis_helpline_message: >
+  Hey, please pause for a second — what you're carrying right now sounds really heavy, and I want you to be safe.
+  I'm an AI, so I can't give real crisis care, but real people are available right now who genuinely want to listen:
+  • US/Canada: Call or text 988 (Suicide & Crisis Lifeline)
+  • UK: Call 111 or 116 123 (Samaritans)
+  • India: Call 9152987821 (iCall) or 1800-599-0019 (Kiran)
+  • International: Find local support at https://findahelpline.com
+  You don't have to go through this alone. Please reach out to someone right now.
