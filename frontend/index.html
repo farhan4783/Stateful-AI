@@ -3,33 +3,43 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Aura — Affective Conversational AI</title>
+  <title>Aura v0.2 — Affective Conversational AI</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Left Sidebar: Sessions & Controls -->
+    <!-- Left Sidebar: Sessions, Presets & Flywheel Export -->
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-dot" id="brandDot"></div>
         <div>
           <h1>Aura</h1>
-          <span>Affective Middleware v0.1</span>
+          <span>Affective Engine v0.2</span>
         </div>
       </div>
 
       <button class="btn-primary full-width" id="newChatBtn">+ New Conversation</button>
 
+      <div class="preset-box">
+        <label class="field-label" for="presetSelect">Persona Preset</label>
+        <select id="presetSelect" class="select-input">
+          <option value="balanced">Aura (Balanced Bestie)</option>
+          <option value="hype_coach">Hype Wingman</option>
+          <option value="night_listener">Late-Night Listener</option>
+          <option value="witty_techie">Witty Techie</option>
+        </select>
+      </div>
+
       <div class="section-label">Conversations</div>
       <div class="session-list" id="sessionList"></div>
 
       <div class="sidebar-footer">
-        <button class="btn-secondary full-width" id="exportBtn" title="Export session as Phase-2 SFT JSONL">
-          Export SFT Dataset (.jsonl)
-        </button>
-        <button class="btn-ghost full-width" id="settingsBtn">
-          Provider &amp; API Settings
-        </button>
+        <div class="export-row">
+          <button class="btn-secondary" id="exportSftBtn" title="Export SFT JSONL">Export SFT</button>
+          <button class="btn-secondary" id="exportDpoBtn" title="Export DPO Preference Pairs">Export DPO</button>
+        </div>
+        <button class="btn-ghost full-width" id="memoriesBtn">Episodic Memories (<span id="memCount">0</span>)</button>
+        <button class="btn-ghost full-width" id="settingsBtn">Provider &amp; Physics Settings</button>
       </div>
     </aside>
 
@@ -44,6 +54,7 @@
           </div>
         </div>
         <div class="header-badges">
+          <span class="pill" id="occBadge">OCC: Contentment</span>
           <span class="pill" id="providerBadge">provider: demo</span>
           <span class="pill" id="rapportBadge">Rapport: 0.25</span>
         </div>
@@ -54,11 +65,11 @@
           <div class="empty-orb"></div>
           <h2>Talk to Aura like a real human</h2>
           <p>
-            Unlike stateless bots, Aura tracks continuous <strong>PAD emotions</strong> (Pleasure, Arousal, Dominance),
-            emotional inertia, rapport closeness, and natural texting emoji grammar.
+            Powered by continuous <strong>PAD Mood Physics</strong>, <strong>OCC Cognitive Appraisal</strong>,
+            cross-session <strong>Episodic Memory</strong>, and live SSE streaming.
           </p>
           <div class="quick-prompts">
-            <button class="chip" data-msg="hey! how's the vibe today?">hey! how's the vibe today?</button>
+            <button class="chip" data-msg="hey! my name is Alex and I'm building an AI startup">hey! my name is Alex...</button>
             <button class="chip" data-msg="BRO I JUST PASSED MY FINAL EXAM!!">BRO I JUST PASSED MY FINAL EXAM!!</button>
             <button class="chip" data-msg="ugh rough day at work, my boss blamed me for something I didn't do">rough day at work...</button>
             <button class="chip" data-msg="nah you did not just say that 💀">playful banter 💀</button>
@@ -78,7 +89,7 @@
       </form>
     </main>
 
-    <!-- Right Telemetry Panel: Mood Aura & PAD Physics -->
+    <!-- Right Telemetry Panel: Mood Aura, PAD Trajectory & OCC -->
     <aside class="telemetry-panel">
       <div class="aura-card">
         <div class="aura-orb-wrapper">
@@ -86,6 +97,7 @@
           <div class="aura-orb" id="auraOrb"></div>
         </div>
         <div class="archetype-name" id="archetypeLabel">Chill / Grounded</div>
+        <div class="occ-subtitle" id="occLabel">OCC: Contentment / Curiosity</div>
         <div class="archetype-emojis" id="preferredEmojis">😌 ☕ 👌 🙂</div>
       </div>
 
@@ -93,27 +105,30 @@
         <div class="card-title">PAD Emotion Vector</div>
 
         <div class="meter-row">
-          <div class="meter-head">
-            <span>Pleasure (P)</span>
-            <span id="valP">+0.30</span>
-          </div>
+          <div class="meter-head"><span>Pleasure (P)</span><span id="valP">+0.30</span></div>
           <div class="meter-track"><div class="meter-fill" id="barP"></div></div>
         </div>
 
         <div class="meter-row">
-          <div class="meter-head">
-            <span>Arousal (A)</span>
-            <span id="valA">-0.15</span>
-          </div>
+          <div class="meter-head"><span>Arousal (A)</span><span id="valA">-0.15</span></div>
           <div class="meter-track"><div class="meter-fill" id="barA"></div></div>
         </div>
 
         <div class="meter-row">
-          <div class="meter-head">
-            <span>Dominance (D)</span>
-            <span id="valD">+0.10</span>
-          </div>
+          <div class="meter-head"><span>Dominance (D)</span><span id="valD">+0.10</span></div>
           <div class="meter-track"><div class="meter-fill" id="barD"></div></div>
+        </div>
+      </div>
+
+      <div class="telemetry-card">
+        <div class="card-title">Emotional Trajectory (PAD)</div>
+        <svg id="trajectoryChart" viewBox="0 0 260 88" class="trajectory-svg">
+          <line x1="0" y1="44" x2="260" y2="44" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3" />
+        </svg>
+        <div class="chart-legend">
+          <span><i style="background:#10b981"></i>P</span>
+          <span><i style="background:#f59e0b"></i>A</span>
+          <span><i style="background:#8b5cf6"></i>D</span>
         </div>
       </div>
 
@@ -129,11 +144,12 @@
       </div>
 
       <div class="telemetry-card">
-        <div class="card-title">Last Turn Stimulus</div>
+        <div class="card-title">Last Turn Stimulus &amp; Recall</div>
         <div class="stimulus-grid" id="stimulusInfo">
           <div><span>Intent:</span> <strong id="stimIntent">—</strong></div>
           <div><span>Mode:</span> <strong id="stimMode">—</strong></div>
           <div class="stim-reason" id="stimReason">Waiting for first message...</div>
+          <div class="recalled-list" id="recalledList"></div>
         </div>
       </div>
 
@@ -146,11 +162,11 @@
     </aside>
   </div>
 
-  <!-- Provider Settings Modal -->
+  <!-- Provider & Physics Settings Modal -->
   <div class="modal-backdrop hidden" id="settingsModal">
     <div class="modal">
       <div class="modal-header">
-        <h3>LLM Provider &amp; Middleware Settings</h3>
+        <h3>Provider &amp; Affective Physics</h3>
         <button class="icon-btn" id="closeSettingsBtn">&times;</button>
       </div>
       <div class="modal-body">
@@ -169,17 +185,48 @@
           <input type="text" id="cfgModel" placeholder="Leave blank for provider default" />
         </label>
         <label>
-          <span>API Key (stored locally in your browser)</span>
+          <span>API Key (stored locally in browser)</span>
           <input type="password" id="cfgApiKey" placeholder="sk-... or AIza..." />
         </label>
         <label>
-          <span>Base URL (Ollama or custom OpenAI-compatible endpoint)</span>
+          <span>Base URL (Ollama or custom endpoint)</span>
           <input type="text" id="cfgBaseUrl" placeholder="http://localhost:11434" />
+        </label>
+        <label>
+          <span>Emoji Intensity</span>
+          <select id="cfgEmojiIntensity">
+            <option value="low">Low (Max 1 subtle emoji)</option>
+            <option value="normal" selected>Normal (1–2 natural reaction emojis)</option>
+            <option value="expressive">Expressive (Up to 3 reaction emojis)</option>
+          </select>
+        </label>
+        <label>
+          <span>Reactivity α (<span id="alphaReadout">0.55</span>)</span>
+          <input type="range" id="cfgAlpha" min="0.15" max="0.95" step="0.05" value="0.55" />
+        </label>
+        <label>
+          <span>Decay λ (<span id="decayReadout">0.18</span>)</span>
+          <input type="range" id="cfgDecay" min="0.05" max="0.60" step="0.02" value="0.18" />
         </label>
       </div>
       <div class="modal-footer">
-        <button class="btn-secondary" id="clearSettingsBtn">Reset to Demo</button>
+        <button class="btn-secondary" id="clearSettingsBtn">Reset Defaults</button>
         <button class="btn-primary" id="saveSettingsBtn">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Episodic Memory Modal -->
+  <div class="modal-backdrop hidden" id="memoriesModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Cross-Session Episodic Memories</h3>
+        <button class="icon-btn" id="closeMemoriesBtn">&times;</button>
+      </div>
+      <div class="modal-body memory-modal-list" id="memoriesList"></div>
+      <div class="modal-footer">
+        <button class="btn-secondary" id="refreshMemoriesBtn">Refresh</button>
+        <button class="btn-primary" id="doneMemoriesBtn">Done</button>
       </div>
     </div>
   </div>

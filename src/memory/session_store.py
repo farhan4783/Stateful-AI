@@ -57,11 +57,18 @@ class SessionStore:
                     raw_content TEXT,
                     stimulus_json TEXT,
                     state_json TEXT,
+                    feedback TEXT,
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
                 );
                 """
             )
+            cols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(messages)").fetchall()
+            }
+            if "feedback" not in cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN feedback TEXT")
 
     def create_session(self, title: str = "New Chat", session_id: str | None = None) -> dict[str, Any]:
         sid = session_id or uuid.uuid4().hex[:12]
@@ -93,7 +100,7 @@ class SessionStore:
                 return None
 
             msgs = conn.execute(
-                "SELECT id, role, content, raw_content, stimulus_json, state_json, created_at "
+                "SELECT id, role, content, raw_content, stimulus_json, state_json, feedback, created_at "
                 "FROM messages WHERE session_id = ? ORDER BY id ASC",
                 (session_id,),
             ).fetchall()
@@ -108,6 +115,7 @@ class SessionStore:
                     "raw_content": m["raw_content"],
                     "stimulus": json.loads(m["stimulus_json"]) if m["stimulus_json"] else None,
                     "state": json.loads(m["state_json"]) if m["state_json"] else None,
+                    "feedback": m["feedback"],
                     "created_at": m["created_at"],
                 }
             )
@@ -168,10 +176,10 @@ class SessionStore:
         raw_content: str | None = None,
         stimulus: dict[str, Any] | None = None,
         state: dict[str, Any] | None = None,
-    ) -> None:
+    ) -> int:
         now = _utc_now()
         with self._connect() as conn:
-            conn.execute(
+            cur = conn.execute(
                 """
                 INSERT INTO messages (session_id, role, content, raw_content, stimulus_json, state_json, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -186,6 +194,36 @@ class SessionStore:
                     now,
                 ),
             )
+            return int(cur.lastrowid)
+
+    def set_message_feedback(self, message_id: int, feedback: str | None) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE messages SET feedback = ? WHERE id = ?",
+                (feedback, message_id),
+            )
+            return cur.rowcount > 0
+
+    def get_trajectory(self, session_id: str) -> list[dict[str, Any]]:
+        session = self.get_session(session_id)
+        if not session:
+            return []
+        points: list[dict[str, Any]] = []
+        for m in session["messages"]:
+            if m["role"] == "assistant" and m.get("state"):
+                st = m["state"]
+                pad = st.get("pad", {})
+                points.append(
+                    {
+                        "turn": st.get("turn_count", len(points) + 1),
+                        "pleasure": pad.get("pleasure", 0.0),
+                        "arousal": pad.get("arousal", 0.0),
+                        "dominance": pad.get("dominance", 0.0),
+                        "archetype": st.get("archetype", "chill"),
+                        "occ_emotion": st.get("occ_emotion", ""),
+                    }
+                )
+        return points
 
     def delete_session(self, session_id: str) -> bool:
         with self._connect() as conn:
@@ -211,6 +249,8 @@ class SessionStore:
             curr = msgs[idx]
             nxt = msgs[idx + 1]
             if curr["role"] == "user" and nxt["role"] == "assistant":
+                if nxt.get("feedback") == "rejected":
+                    continue
                 record = {
                     "messages": [
                         {"role": "user", "content": curr["content"]},
@@ -219,6 +259,37 @@ class SessionStore:
                     "affective_metadata": {
                         "state": nxt.get("state"),
                         "stimulus": nxt.get("stimulus"),
+                        "feedback": nxt.get("feedback"),
+                    },
+                }
+                lines.append(json.dumps(record, ensure_ascii=False))
+        return "\n".join(lines)
+
+    def export_dpo_jsonl(self, session_id: str) -> str:
+        """Export Phase-2 DPO preference pairs (prompt, chosen, rejected)."""
+        session = self.get_session(session_id)
+        if not session:
+            return ""
+        msgs = session["messages"]
+        lines: list[str] = []
+        for idx in range(len(msgs) - 1):
+            curr = msgs[idx]
+            nxt = msgs[idx + 1]
+            if curr["role"] == "user" and nxt["role"] == "assistant":
+                if nxt.get("feedback") == "rejected":
+                    continue
+                intent = (nxt.get("stimulus") or {}).get("intent", "casual")
+                robotic_rejected = (
+                    f"Certainly! As an AI language model, I understand your {intent} message. "
+                    "I would be happy to assist you further with anything you need! ✨🌟"
+                )
+                record = {
+                    "prompt": curr["content"],
+                    "chosen": nxt["content"],
+                    "rejected": robotic_rejected,
+                    "affective_metadata": {
+                        "state": nxt.get("state"),
+                        "feedback": nxt.get("feedback") or "auto_sanitized",
                     },
                 }
                 lines.append(json.dumps(record, ensure_ascii=False))

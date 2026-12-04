@@ -83,6 +83,8 @@ class AffectiveState:
     turn_count: int = 0
     archetype_key: str = "chill"
     last_intent: str = "casual"
+    occ_emotion: str = "Contentment / Curiosity"
+    preset_key: str = "balanced"
     crisis_active: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -101,6 +103,8 @@ class AffectiveState:
             "aura_secondary": "#475569" if self.crisis_active else archetype.get("aura_secondary", "#06b6d4"),
             "preferred_emojis": [] if self.crisis_active else archetype.get("preferred_emojis", []),
             "last_intent": self.last_intent,
+            "occ_emotion": "Compassion / Care" if self.crisis_active else self.occ_emotion,
+            "preset": self.preset_key,
             "crisis_active": self.crisis_active,
         }
 
@@ -117,6 +121,8 @@ class AffectiveState:
             turn_count=int(data.get("turn_count", 0)),
             archetype_key=str(data.get("archetype", "chill")),
             last_intent=str(data.get("last_intent", "casual")),
+            occ_emotion=str(data.get("occ_emotion", "Contentment / Curiosity")),
+            preset_key=str(data.get("preset", "balanced")),
             crisis_active=bool(data.get("crisis_active", False)),
         )
 
@@ -148,8 +154,20 @@ class AffectiveStateMachine:
             archetype_key=archetype_key,
         )
 
-    def step(self, state: AffectiveState, stimulus: Stimulus) -> AffectiveState:
+    def step(
+        self,
+        state: AffectiveState,
+        stimulus: Stimulus,
+        alpha_override: float | None = None,
+        decay_override: float | None = None,
+        preset_key: str | None = None,
+        occ_emotion: str | None = None,
+    ) -> AffectiveState:
         """Apply PAD transition: S_t = (1 - lambda)*(S_{t-1} + alpha*dE) + lambda*S_base."""
+        active_preset = preset_key or state.preset_key or "balanced"
+        presets = self.profiles.get("persona_presets", {})
+        preset_cfg = presets.get(active_preset, {})
+
         if stimulus.is_crisis:
             # Crisis protocol: suspend playful emotion dynamics and neutralize persona.
             return AffectiveState(
@@ -158,17 +176,32 @@ class AffectiveStateMachine:
                 turn_count=state.turn_count + 1,
                 archetype_key="empathetic",
                 last_intent="crisis",
+                occ_emotion="Compassion / Care",
+                preset_key=active_preset,
                 crisis_active=True,
             )
 
-        new_p = (1.0 - self.decay) * (state.pad.pleasure + self.alpha * stimulus.delta_pleasure) + (
-            self.decay * self.baseline.pleasure
+        alpha = float(
+            alpha_override if alpha_override is not None else preset_cfg.get("alpha", self.alpha)
         )
-        new_a = (1.0 - self.decay) * (state.pad.arousal + self.alpha * stimulus.delta_arousal) + (
-            self.decay * self.baseline.arousal
+        decay = float(
+            decay_override if decay_override is not None else preset_cfg.get("decay", self.decay)
         )
-        new_d = (1.0 - self.decay) * (state.pad.dominance + self.alpha * stimulus.delta_dominance) + (
-            self.decay * self.baseline.dominance
+        base_coords = preset_cfg.get("baseline")
+        baseline = (
+            PADVector(float(base_coords[0]), float(base_coords[1]), float(base_coords[2]))
+            if base_coords and len(base_coords) == 3
+            else self.baseline
+        )
+
+        new_p = (1.0 - decay) * (state.pad.pleasure + alpha * stimulus.delta_pleasure) + (
+            decay * baseline.pleasure
+        )
+        new_a = (1.0 - decay) * (state.pad.arousal + alpha * stimulus.delta_arousal) + (
+            decay * baseline.arousal
+        )
+        new_d = (1.0 - decay) * (state.pad.dominance + alpha * stimulus.delta_dominance) + (
+            decay * baseline.dominance
         )
 
         updated_pad = PADVector(new_p, new_a, new_d).clamped()
@@ -183,6 +216,8 @@ class AffectiveStateMachine:
             turn_count=state.turn_count + 1,
             archetype_key=archetype_key,
             last_intent=stimulus.intent,
+            occ_emotion=occ_emotion or state.occ_emotion,
+            preset_key=active_preset,
             crisis_active=False,
         )
 

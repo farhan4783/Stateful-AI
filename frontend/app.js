@@ -7,7 +7,7 @@ const state = {
 
 function loadSettings() {
   try {
-    return JSON.parse(localStorage.getItem("aura_settings") || "{}") || {};
+    return JSON.parse(localStorage.getItem("aura_settings_v2") || "{}") || {};
   } catch {
     return {};
   }
@@ -15,7 +15,7 @@ function loadSettings() {
 
 function saveSettings(cfg) {
   state.settings = cfg;
-  localStorage.setItem("aura_settings", JSON.stringify(cfg));
+  localStorage.setItem("aura_settings_v2", JSON.stringify(cfg));
   updateProviderBadge();
 }
 
@@ -27,7 +27,11 @@ const el = {
   messageInput: document.getElementById("messageInput"),
   sendBtn: document.getElementById("sendBtn"),
   newChatBtn: document.getElementById("newChatBtn"),
-  exportBtn: document.getElementById("exportBtn"),
+  presetSelect: document.getElementById("presetSelect"),
+  exportSftBtn: document.getElementById("exportSftBtn"),
+  exportDpoBtn: document.getElementById("exportDpoBtn"),
+  memoriesBtn: document.getElementById("memoriesBtn"),
+  memCount: document.getElementById("memCount"),
   settingsBtn: document.getElementById("settingsBtn"),
   settingsModal: document.getElementById("settingsModal"),
   closeSettingsBtn: document.getElementById("closeSettingsBtn"),
@@ -37,11 +41,23 @@ const el = {
   cfgModel: document.getElementById("cfgModel"),
   cfgApiKey: document.getElementById("cfgApiKey"),
   cfgBaseUrl: document.getElementById("cfgBaseUrl"),
+  cfgEmojiIntensity: document.getElementById("cfgEmojiIntensity"),
+  cfgAlpha: document.getElementById("cfgAlpha"),
+  cfgDecay: document.getElementById("cfgDecay"),
+  alphaReadout: document.getElementById("alphaReadout"),
+  decayReadout: document.getElementById("decayReadout"),
+  memoriesModal: document.getElementById("memoriesModal"),
+  closeMemoriesBtn: document.getElementById("closeMemoriesBtn"),
+  doneMemoriesBtn: document.getElementById("doneMemoriesBtn"),
+  refreshMemoriesBtn: document.getElementById("refreshMemoriesBtn"),
+  memoriesList: document.getElementById("memoriesList"),
   chatTitle: document.getElementById("chatTitle"),
   chatSubtitle: document.getElementById("chatSubtitle"),
+  occBadge: document.getElementById("occBadge"),
   providerBadge: document.getElementById("providerBadge"),
   rapportBadge: document.getElementById("rapportBadge"),
   archetypeLabel: document.getElementById("archetypeLabel"),
+  occLabel: document.getElementById("occLabel"),
   preferredEmojis: document.getElementById("preferredEmojis"),
   valP: document.getElementById("valP"),
   valA: document.getElementById("valA"),
@@ -49,12 +65,14 @@ const el = {
   barP: document.getElementById("barP"),
   barA: document.getElementById("barA"),
   barD: document.getElementById("barD"),
+  trajectoryChart: document.getElementById("trajectoryChart"),
   rapportTierLabel: document.getElementById("rapportTierLabel"),
   rapportScore: document.getElementById("rapportScore"),
   barRapport: document.getElementById("barRapport"),
   stimIntent: document.getElementById("stimIntent"),
   stimMode: document.getElementById("stimMode"),
   stimReason: document.getElementById("stimReason"),
+  recalledList: document.getElementById("recalledList"),
   togglePromptBtn: document.getElementById("togglePromptBtn"),
   promptInspector: document.getElementById("promptInspector"),
   auraOrb: document.getElementById("auraOrb"),
@@ -74,7 +92,7 @@ function formatSigned(val) {
   return (num >= 0 ? "+" : "") + num.toFixed(2);
 }
 
-function applyAuraTelemetry(affectiveState, stimulus = null, systemPrompt = null) {
+function applyAuraTelemetry(affectiveState, stimulus = null, occ = null, memories = null, systemPrompt = null) {
   if (!affectiveState) return;
   const root = document.documentElement;
   root.style.setProperty("--aura-primary", affectiveState.aura_color || "#10b981");
@@ -85,6 +103,9 @@ function applyAuraTelemetry(affectiveState, stimulus = null, systemPrompt = null
   el.auraOrb.style.animationDuration = `${pulseSec}s`;
 
   el.archetypeLabel.textContent = affectiveState.archetype_label || affectiveState.archetype;
+  const occText = (occ && occ.emotion) || affectiveState.occ_emotion || "Contentment";
+  el.occLabel.textContent = `OCC: ${occText}`;
+  el.occBadge.textContent = `OCC: ${occText.split(" / ")[0]}`;
   el.preferredEmojis.textContent = (affectiveState.preferred_emojis || []).join(" ") || "—";
 
   const p = affectiveState.pad?.pleasure ?? 0;
@@ -112,8 +133,102 @@ function applyAuraTelemetry(affectiveState, stimulus = null, systemPrompt = null
     el.stimMode.textContent = stimulus.is_crisis ? "CRISIS SAFETY" : stimulus.is_casual ? "Casual Texting" : "Serious / Tech";
     el.stimReason.textContent = stimulus.reason || "—";
   }
+  if (memories && memories.length > 0) {
+    el.recalledList.innerHTML = memories.map((m) => `<div>• ${escapeHtml(m)}</div>`).join("");
+  } else if (memories) {
+    el.recalledList.innerHTML = "";
+  }
   if (systemPrompt) {
     el.promptInspector.textContent = systemPrompt;
+  }
+}
+
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+
+async function refreshTrajectory(sessionId) {
+  if (!sessionId) {
+    renderTrajectory([]);
+    return;
+  }
+  const res = await fetch(`/api/sessions/${sessionId}/trajectory`);
+  if (!res.ok) return;
+  const data = await res.json();
+  renderTrajectory(data.points || []);
+}
+
+function renderTrajectory(points) {
+  const svg = el.trajectoryChart;
+  const baseLine = `<line x1="0" y1="44" x2="260" y2="44" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3" />`;
+  if (!points || points.length === 0) {
+    svg.innerHTML = baseLine;
+    return;
+  }
+
+  const w = 260;
+  const h = 88;
+  const padY = 10;
+  const mapY = (val) => h - padY - ((val + 1) / 2) * (h - padY * 2);
+  const stepX = points.length === 1 ? w / 2 : (w - 20) / (points.length - 1);
+
+  const buildPath = (key) =>
+    points
+      .map((pt, idx) => {
+        const x = points.length === 1 ? w / 2 : 10 + idx * stepX;
+        const y = mapY(pt[key]);
+        return `${idx === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+
+  const buildDots = (key, color) =>
+    points
+      .map((pt, idx) => {
+        const x = points.length === 1 ? w / 2 : 10 + idx * stepX;
+        const y = mapY(pt[key]);
+        return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.6" fill="${color}" />`;
+      })
+      .join("");
+
+  svg.innerHTML =
+    baseLine +
+    `<path d="${buildPath("pleasure")}" fill="none" stroke="#10b981" stroke-width="2" />` +
+    `<path d="${buildPath("arousal")}" fill="none" stroke="#f59e0b" stroke-width="2" />` +
+    `<path d="${buildPath("dominance")}" fill="none" stroke="#8b5cf6" stroke-width="2" />` +
+    buildDots("pleasure", "#10b981") +
+    buildDots("arousal", "#f59e0b") +
+    buildDots("dominance", "#8b5cf6");
+}
+
+async function fetchMemoriesCount() {
+  const res = await fetch("/api/memories");
+  if (!res.ok) return;
+  const data = await res.json();
+  const memories = data.memories || [];
+  el.memCount.textContent = memories.length;
+  return memories;
+}
+
+async function renderMemoriesModal() {
+  const memories = (await fetchMemoriesCount()) || [];
+  if (memories.length === 0) {
+    el.memoriesList.innerHTML = `<div style="color:var(--muted);font-size:13px;">No episodic memories saved yet. Share your name, projects, or milestones in chat!</div>`;
+    return;
+  }
+  el.memoriesList.innerHTML = "";
+  for (const m of memories) {
+    const item = document.createElement("div");
+    item.className = "memory-item";
+    item.innerHTML = `<div><div class="memory-cat">${escapeHtml(m.category)}</div><div>${escapeHtml(m.summary)}</div></div>`;
+    const del = document.createElement("button");
+    del.className = "fb-btn";
+    del.textContent = "×";
+    del.onclick = async () => {
+      await fetch(`/api/memories/${m.id}`, { method: "DELETE" });
+      await renderMemoriesModal();
+    };
+    item.appendChild(del);
+    el.memoriesList.appendChild(item);
   }
 }
 
@@ -139,13 +254,13 @@ function renderSessionList() {
     const delBtn = document.createElement("button");
     delBtn.className = "del-btn";
     delBtn.textContent = "×";
-    delBtn.title = "Delete chat";
     delBtn.onclick = async (e) => {
       e.stopPropagation();
       await fetch(`/api/sessions/${s.session_id}`, { method: "DELETE" });
       if (state.currentSessionId === s.session_id) {
         state.currentSessionId = null;
         clearMessages();
+        renderTrajectory([]);
       }
       await fetchSessions();
     };
@@ -163,7 +278,7 @@ function clearMessages() {
   el.emptyState.classList.remove("hidden");
 }
 
-function appendMessageBubble(role, text, metaText = "") {
+function appendMessageBubble(role, text, metaText = "", messageId = null, feedback = null) {
   el.emptyState.classList.add("hidden");
   const row = document.createElement("div");
   row.className = `msg-row ${role}`;
@@ -173,16 +288,63 @@ function appendMessageBubble(role, text, metaText = "") {
   bubble.textContent = text;
   row.appendChild(bubble);
 
-  if (metaText) {
-    const meta = document.createElement("div");
-    meta.className = "msg-meta";
-    meta.textContent = metaText;
-    row.appendChild(meta);
+  const footer = document.createElement("div");
+  footer.className = "msg-footer";
+
+  const meta = document.createElement("div");
+  meta.className = "msg-meta";
+  meta.textContent = metaText;
+  footer.appendChild(meta);
+
+  let fbContainer = null;
+  if (role === "assistant") {
+    fbContainer = document.createElement("div");
+    fbContainer.className = "fb-group";
+    const goldBtn = document.createElement("button");
+    goldBtn.className = "fb-btn" + (feedback === "golden" ? " active-golden" : "");
+    goldBtn.textContent = "★";
+    goldBtn.title = "Mark Golden for DPO/SFT";
+
+    const rejBtn = document.createElement("button");
+    rejBtn.className = "fb-btn" + (feedback === "rejected" ? " active-rejected" : "");
+    rejBtn.textContent = "✕";
+    rejBtn.title = "Reject Turn";
+
+    const bindFeedback = (id) => {
+      goldBtn.onclick = async () => {
+        if (!id) return;
+        const next = goldBtn.classList.contains("active-golden") ? null : "golden";
+        await fetch(`/api/messages/${id}/feedback`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ feedback: next }),
+        });
+        goldBtn.classList.toggle("active-golden", next === "golden");
+        rejBtn.classList.remove("active-rejected");
+      };
+      rejBtn.onclick = async () => {
+        if (!id) return;
+        const next = rejBtn.classList.contains("active-rejected") ? null : "rejected";
+        await fetch(`/api/messages/${id}/feedback`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ feedback: next }),
+        });
+        rejBtn.classList.toggle("active-rejected", next === "rejected");
+        goldBtn.classList.remove("active-golden");
+      };
+    };
+    bindFeedback(messageId);
+    fbContainer.appendChild(goldBtn);
+    fbContainer.appendChild(rejBtn);
+    fbContainer._bindId = bindFeedback;
+    footer.appendChild(fbContainer);
   }
 
+  row.appendChild(footer);
   el.messagesContainer.appendChild(row);
   el.messagesContainer.scrollTop = el.messagesContainer.scrollHeight;
-  return bubble;
+  return { bubble, meta, fbContainer };
 }
 
 async function loadSession(sessionId) {
@@ -204,9 +366,10 @@ async function loadSession(sessionId) {
         m.role === "assistant" && m.state
           ? `${m.state.archetype_label} • P:${formatSigned(m.state.pad?.pleasure)} A:${formatSigned(m.state.pad?.arousal)}`
           : "";
-      appendMessageBubble(m.role, m.content, meta);
+      appendMessageBubble(m.role, m.content, meta, m.id, m.feedback);
     }
   }
+  await refreshTrajectory(sessionId);
   renderSessionList();
 }
 
@@ -231,6 +394,7 @@ async function sendMessage(text) {
   el.messageInput.style.height = "auto";
 
   appendMessageBubble("user", message);
+  const { bubble: assistantBubble, meta: assistantMeta, fbContainer } = appendMessageBubble("assistant", "…", "streaming...");
 
   try {
     const payload = {
@@ -240,28 +404,68 @@ async function sendMessage(text) {
       model: state.settings.model || undefined,
       api_key: state.settings.api_key || undefined,
       base_url: state.settings.base_url || undefined,
+      preset: el.presetSelect.value || "balanced",
+      alpha: state.settings.alpha ? Number(state.settings.alpha) : undefined,
+      decay: state.settings.decay ? Number(state.settings.decay) : undefined,
+      emoji_intensity: state.settings.emoji_intensity || "normal",
     };
 
-    const res = await fetch("/api/chat", {
+    const res = await fetch("/api/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      appendMessageBubble("assistant", `oops, something tripped up on the backend: ${err.detail}`, "error");
+    if (!res.ok || !res.body) {
+      assistantBubble.textContent = `oops, backend error (${res.status})`;
       return;
     }
 
-    const data = await res.json();
-    state.currentSessionId = data.session_id;
-    el.providerBadge.textContent = `provider: ${data.provider}`;
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let streamedText = "";
 
-    const meta = `${data.state.archetype_label} • P:${formatSigned(data.state.pad.pleasure)} A:${formatSigned(data.state.pad.arousal)} D:${formatSigned(data.state.pad.dominance)}`;
-    appendMessageBubble("assistant", data.reply, meta);
-    applyAuraTelemetry(data.state, data.stimulus, data.system_prompt);
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split("\n\n");
+      buffer = blocks.pop() || "";
+
+      for (const block of blocks) {
+        const lines = block.split("\n");
+        let evtName = "message";
+        let dataRaw = "";
+        for (const line of lines) {
+          if (line.startsWith("event:")) evtName = line.slice(6).trim();
+          if (line.startsWith("data:")) dataRaw += line.slice(5).trim();
+        }
+        if (!dataRaw) continue;
+        const parsed = JSON.parse(dataRaw);
+
+        if (evtName === "meta") {
+          state.currentSessionId = parsed.session_id;
+          el.providerBadge.textContent = `provider: ${parsed.provider}`;
+          applyAuraTelemetry(parsed.state, parsed.stimulus, parsed.occ, parsed.recalled_memories, parsed.system_prompt);
+        } else if (evtName === "token") {
+          streamedText += parsed.token;
+          assistantBubble.textContent = streamedText;
+          el.messagesContainer.scrollTop = el.messagesContainer.scrollHeight;
+        } else if (evtName === "done") {
+          assistantBubble.textContent = parsed.reply;
+          const st = parsed.state;
+          assistantMeta.textContent = `${st.archetype_label} • P:${formatSigned(st.pad.pleasure)} A:${formatSigned(st.pad.arousal)} D:${formatSigned(st.pad.dominance)}`;
+          if (fbContainer && fbContainer._bindId) fbContainer._bindId(parsed.message_id);
+        } else if (evtName === "error") {
+          assistantBubble.textContent = `oops, something tripped up: ${parsed.error}`;
+        }
+      }
+    }
+
     await fetchSessions();
+    await refreshTrajectory(state.currentSessionId);
+    await fetchMemoriesCount();
   } finally {
     state.sending = false;
     el.sendBtn.disabled = false;
@@ -287,52 +491,65 @@ el.messageInput.addEventListener("input", () => {
 });
 
 document.querySelectorAll(".chip").forEach((chip) => {
-  chip.addEventListener("click", () => {
-    sendMessage(chip.dataset.msg || chip.textContent);
-  });
+  chip.addEventListener("click", () => sendMessage(chip.dataset.msg || chip.textContent));
 });
 
 el.newChatBtn.addEventListener("click", createNewChat);
-
-el.exportBtn.addEventListener("click", () => {
-  if (!state.currentSessionId) return;
-  window.location.href = `/api/sessions/${state.currentSessionId}/export`;
+el.exportSftBtn.addEventListener("click", () => {
+  if (state.currentSessionId) window.location.href = `/api/sessions/${state.currentSessionId}/export?format=sft`;
+});
+el.exportDpoBtn.addEventListener("click", () => {
+  if (state.currentSessionId) window.location.href = `/api/sessions/${state.currentSessionId}/export?format=dpo`;
 });
 
-el.togglePromptBtn.addEventListener("click", () => {
-  el.promptInspector.classList.toggle("hidden");
-});
+el.togglePromptBtn.addEventListener("click", () => el.promptInspector.classList.toggle("hidden"));
+
+el.cfgAlpha.addEventListener("input", () => (el.alphaReadout.textContent = Number(el.cfgAlpha.value).toFixed(2)));
+el.cfgDecay.addEventListener("input", () => (el.decayReadout.textContent = Number(el.cfgDecay.value).toFixed(2)));
 
 el.settingsBtn.addEventListener("click", () => {
   el.cfgProvider.value = state.settings.provider || "demo";
   el.cfgModel.value = state.settings.model || "";
   el.cfgApiKey.value = state.settings.api_key || "";
   el.cfgBaseUrl.value = state.settings.base_url || "";
+  el.cfgEmojiIntensity.value = state.settings.emoji_intensity || "normal";
+  el.cfgAlpha.value = state.settings.alpha || 0.55;
+  el.cfgDecay.value = state.settings.decay || 0.18;
+  el.alphaReadout.textContent = Number(el.cfgAlpha.value).toFixed(2);
+  el.decayReadout.textContent = Number(el.cfgDecay.value).toFixed(2);
   el.settingsModal.classList.remove("hidden");
 });
 
-el.closeSettingsBtn.addEventListener("click", () => {
-  el.settingsModal.classList.add("hidden");
-});
-
+el.closeSettingsBtn.addEventListener("click", () => el.settingsModal.classList.add("hidden"));
 el.saveSettingsBtn.addEventListener("click", () => {
   saveSettings({
     provider: el.cfgProvider.value,
     model: el.cfgModel.value.trim(),
     api_key: el.cfgApiKey.value.trim(),
     base_url: el.cfgBaseUrl.value.trim(),
+    emoji_intensity: el.cfgEmojiIntensity.value,
+    alpha: Number(el.cfgAlpha.value),
+    decay: Number(el.cfgDecay.value),
   });
   el.settingsModal.classList.add("hidden");
 });
-
 el.clearSettingsBtn.addEventListener("click", () => {
-  saveSettings({ provider: "demo", model: "", api_key: "", base_url: "" });
+  saveSettings({ provider: "demo", model: "", api_key: "", base_url: "", emoji_intensity: "normal", alpha: 0.55, decay: 0.18 });
   el.settingsModal.classList.add("hidden");
 });
+
+el.memoriesBtn.addEventListener("click", async () => {
+  await renderMemoriesModal();
+  el.memoriesModal.classList.remove("hidden");
+});
+el.closeMemoriesBtn.addEventListener("click", () => el.memoriesModal.classList.add("hidden"));
+el.doneMemoriesBtn.addEventListener("click", () => el.memoriesModal.classList.add("hidden"));
+el.refreshMemoriesBtn.addEventListener("click", renderMemoriesModal);
 
 async function init() {
   updateProviderBadge();
   await fetchSessions();
+  await fetchMemoriesCount();
   if (state.sessions.length > 0) {
     await loadSession(state.sessions[0].session_id);
   }

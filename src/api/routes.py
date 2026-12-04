@@ -1,15 +1,19 @@
-"""REST, SSE streaming, and WebSocket routes for Project AffectiveAI."""
+"""REST, SSE streaming, WebSocket, Memory, Feedback, and Browser Plugin routes."""
 
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from src.config import get_emotion_profiles
 from src.engine.pipeline import AffectivePipeline
+from src.engine.sanitizer import OutputSanitizer
+from src.engine.state_machine import AffectiveState
+from src.memory.episodic import EpisodicMemoryStore
 from src.memory.session_store import SessionStore
 
 router = APIRouter(prefix="/api", tags=["affective"])
@@ -19,8 +23,14 @@ def get_store() -> SessionStore:
     return SessionStore()
 
 
+def get_episodic_store() -> EpisodicMemoryStore:
+    store = get_store()
+    return EpisodicMemoryStore(db_path=store.db_path)
+
+
 def get_pipeline() -> AffectivePipeline:
-    return AffectivePipeline(store=get_store())
+    store = get_store()
+    return AffectivePipeline(store=store, episodic=EpisodicMemoryStore(db_path=store.db_path))
 
 
 class ChatRequest(BaseModel):
@@ -30,15 +40,47 @@ class ChatRequest(BaseModel):
     model: str | None = None
     api_key: str | None = None
     base_url: str | None = None
+    preset: str | None = None
+    alpha: float | None = Field(default=None, ge=0.05, le=1.0)
+    decay: float | None = Field(default=None, ge=0.0, le=0.9)
+    emoji_intensity: Literal["low", "normal", "expressive"] = "normal"
 
 
 class CreateSessionRequest(BaseModel):
     title: str = "New Chat"
 
 
+class FeedbackRequest(BaseModel):
+    feedback: Literal["golden", "rejected"] | None = None
+
+
+class PluginSteerRequest(BaseModel):
+    user_message: str = Field(..., min_length=1, max_length=4000)
+    session_id: str | None = None
+    preset: str | None = None
+    emoji_intensity: Literal["low", "normal", "expressive"] = "normal"
+
+
+class PluginSanitizeRequest(BaseModel):
+    raw_response: str = Field(..., min_length=1)
+    user_message: str = Field(..., min_length=1)
+    session_id: str | None = None
+    emoji_intensity: Literal["low", "normal", "expressive"] = "normal"
+
+
 @router.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "affective-ai"}
+    return {"status": "ok", "service": "affective-ai", "version": "0.2.0"}
+
+
+@router.get("/presets")
+async def list_presets() -> dict[str, Any]:
+    profiles = get_emotion_profiles()
+    return {
+        "presets": profiles.get("persona_presets", {}),
+        "physics": profiles.get("physics", {}),
+        "archetypes": profiles.get("archetypes", {}),
+    }
 
 
 @router.get("/sessions")
@@ -63,6 +105,15 @@ async def get_session(session_id: str) -> dict[str, Any]:
     return session
 
 
+@router.get("/sessions/{session_id}/trajectory")
+async def get_trajectory(session_id: str) -> dict[str, Any]:
+    store = get_store()
+    session = store.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"session_id": session_id, "points": store.get_trajectory(session_id)}
+
+
 @router.delete("/sessions/{session_id}")
 async def delete_session(session_id: str) -> dict[str, bool]:
     store = get_store()
@@ -73,19 +124,50 @@ async def delete_session(session_id: str) -> dict[str, bool]:
 
 
 @router.get("/sessions/{session_id}/export")
-async def export_training_data(session_id: str) -> Response:
+async def export_training_data(
+    session_id: str,
+    format: Literal["sft", "dpo"] = Query(default="sft"),
+) -> Response:
     store = get_store()
     session = store.get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    jsonl = store.export_training_jsonl(session_id)
+    jsonl = (
+        store.export_dpo_jsonl(session_id)
+        if format == "dpo"
+        else store.export_training_jsonl(session_id)
+    )
     return Response(
         content=jsonl,
         media_type="application/x-ndjson",
         headers={
-            "Content-Disposition": f'attachment; filename="affective_{session_id}.jsonl"'
+            "Content-Disposition": f'attachment; filename="affective_{format}_{session_id}.jsonl"'
         },
     )
+
+
+@router.post("/messages/{message_id}/feedback")
+async def set_feedback(message_id: int, body: FeedbackRequest) -> dict[str, Any]:
+    store = get_store()
+    ok = store.set_message_feedback(message_id, body.feedback)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Message not found")
+    return {"message_id": message_id, "feedback": body.feedback}
+
+
+@router.get("/memories")
+async def list_memories() -> dict[str, Any]:
+    episodic = get_episodic_store()
+    return {"memories": episodic.list_memories()}
+
+
+@router.delete("/memories/{memory_id}")
+async def delete_memory(memory_id: int) -> dict[str, bool]:
+    episodic = get_episodic_store()
+    deleted = episodic.delete_memory(memory_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return {"deleted": True}
 
 
 @router.post("/chat")
@@ -99,16 +181,24 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
             model=req.model,
             api_key=req.api_key,
             base_url=req.base_url,
+            preset=req.preset,
+            alpha=req.alpha,
+            decay=req.decay,
+            emoji_intensity=req.emoji_intensity,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"LLM pipeline error: {exc}") from exc
 
     return {
         "session_id": result.session_id,
+        "message_id": result.message_id,
         "reply": result.reply,
         "raw_reply": result.raw_reply,
         "state": result.state,
         "stimulus": result.stimulus,
+        "occ": result.occ,
+        "recalled_memories": result.recalled_memories,
+        "new_memories": result.new_memories,
         "system_prompt": result.system_prompt,
         "provider": result.provider,
         "model": result.model,
@@ -121,24 +211,65 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
 
     async def event_generator():
         try:
-            result = await pipeline.process_turn(
+            async for sse_chunk in pipeline.stream_turn(
                 user_message=req.message,
                 session_id=req.session_id,
                 provider=req.provider,
                 model=req.model,
                 api_key=req.api_key,
                 base_url=req.base_url,
-            )
-            yield f"event: meta\ndata: {json.dumps({'session_id': result.session_id, 'state': result.state, 'stimulus': result.stimulus, 'provider': result.provider, 'model': result.model})}\n\n"
-            words = result.reply.split(" ")
-            for i, word in enumerate(words):
-                token = word + (" " if i < len(words) - 1 else "")
-                yield f"event: token\ndata: {json.dumps({'token': token})}\n\n"
-            yield f"event: done\ndata: {json.dumps({'reply': result.reply})}\n\n"
+                preset=req.preset,
+                alpha=req.alpha,
+                decay=req.decay,
+                emoji_intensity=req.emoji_intensity,
+            ):
+                yield sse_chunk
         except Exception as exc:
             yield f"event: error\ndata: {json.dumps({'error': str(exc)})}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@router.post("/plugin/steer")
+async def plugin_steer(req: PluginSteerRequest) -> dict[str, Any]:
+    """Browser extension helper: computes PAD+OCC mood and returns a compact steering prefix."""
+    pipeline = get_pipeline()
+    ctx = await pipeline.prepare_turn(
+        user_message=req.user_message,
+        session_id=req.session_id,
+        preset=req.preset,
+        emoji_intensity=req.emoji_intensity,
+    )
+    next_state: AffectiveState = ctx["next_state"]
+    pipeline.store.update_state(ctx["sid"], next_state)
+    steering_block = (
+        f"[Aura Affective Tone: {next_state.to_dict()['archetype_label']} | "
+        f"OCC: {ctx['occ'].emotion} | "
+        f"Style: Reply like a warm human friend texting; 1-2 natural emojis "
+        f"({''.join(next_state.to_dict()['preferred_emojis'][:3])}) for casual chat, "
+        f"0 emojis for technical/serious queries; no corporate fluff.]\n\n"
+    )
+    return {
+        "session_id": ctx["sid"],
+        "steered_prompt": steering_block + req.user_message,
+        "steering_header": steering_block.strip(),
+        "state": next_state.to_dict(),
+        "occ": ctx["occ"].to_dict(),
+    }
+
+
+@router.post("/plugin/sanitize")
+async def plugin_sanitize(req: PluginSanitizeRequest) -> dict[str, Any]:
+    """Browser extension helper: sanitizes an existing ChatGPT/Claude/Gemini response."""
+    pipeline = get_pipeline()
+    session = pipeline.store.get_or_create_session(req.session_id)
+    state = AffectiveState.from_dict(session["state"])
+    stimulus = pipeline.classifier.classify_heuristic(req.user_message)
+    sanitizer = OutputSanitizer()
+    cleaned = sanitizer.sanitize(
+        req.raw_response, state, stimulus, emoji_intensity=req.emoji_intensity
+    )
+    return {"sanitized_response": cleaned, "state": state.to_dict()}
 
 
 @router.websocket("/ws/{session_id}")
@@ -156,13 +287,19 @@ async def websocket_chat(websocket: WebSocket, session_id: str) -> None:
                 model=payload.get("model"),
                 api_key=payload.get("api_key"),
                 base_url=payload.get("base_url"),
+                preset=payload.get("preset"),
+                alpha=payload.get("alpha"),
+                decay=payload.get("decay"),
+                emoji_intensity=payload.get("emoji_intensity", "normal"),
             )
             await websocket.send_json(
                 {
                     "session_id": result.session_id,
+                    "message_id": result.message_id,
                     "reply": result.reply,
                     "state": result.state,
                     "stimulus": result.stimulus,
+                    "occ": result.occ,
                     "provider": result.provider,
                     "model": result.model,
                 }

@@ -35,7 +35,13 @@ class OutputSanitizer:
         self.robotic_phrases: list[str] = self.rules.get("robotic_phrases_to_strip", [])
         self.density = self.rules.get("density", {})
 
-    def sanitize(self, text: str, state: AffectiveState, stimulus: Stimulus) -> str:
+    def sanitize(
+        self,
+        text: str,
+        state: AffectiveState,
+        stimulus: Stimulus,
+        emoji_intensity: str = "normal",
+    ) -> str:
         if state.crisis_active or stimulus.is_crisis:
             return self.rules.get("crisis_helpline_message", "").strip()
 
@@ -67,7 +73,13 @@ class OutputSanitizer:
                 cleaned, max_emojis=max_emojis, banned=self.banned_corporate, allow_only=allowed_only
             )
         else:
-            max_emojis = int(self.density.get("max_emojis_casual", 2))
+            base_max = int(self.density.get("max_emojis_casual", 2))
+            if emoji_intensity == "low":
+                max_emojis = 1
+            elif emoji_intensity == "expressive":
+                max_emojis = max(3, base_max + 1)
+            else:
+                max_emojis = base_max
             overrides = (
                 self.rules.get("archetype_emoji_overrides", {})
                 .get(state.archetype_key, {})

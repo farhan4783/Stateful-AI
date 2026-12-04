@@ -1,8 +1,9 @@
-"""Unified async LLM client supporting Gemini, OpenAI, Anthropic, Ollama, and Demo mode."""
+"""Unified async LLM client supporting streaming across Gemini, OpenAI, Anthropic, Ollama, and Demo."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 from dataclasses import dataclass
 from typing import AsyncIterator
@@ -50,15 +51,14 @@ class LLMConfig:
             "openai": "gpt-4o-mini",
             "anthropic": "claude-3-5-sonnet-latest",
             "ollama": "qwen2.5:14b",
-            "demo": "aura-affective-sim-v1",
+            "demo": "aura-affective-sim-v2",
         }
         if not chosen_model:
-            chosen_model = default_models.get(chosen_provider, "aura-affective-sim-v1")
+            chosen_model = default_models.get(chosen_provider, "aura-affective-sim-v2")
 
-        # Automatic graceful fallback to demo if cloud provider selected without an API key
         if chosen_provider in {"gemini", "openai", "anthropic"} and not chosen_key:
             chosen_provider = "demo"
-            chosen_model = "aura-affective-sim-v1 (fallback: missing API key)"
+            chosen_model = "aura-affective-sim-v2 (fallback: missing API key)"
 
         return cls(
             provider=chosen_provider,
@@ -78,6 +78,7 @@ class UnifiedLLMClient:
         config: LLMConfig,
         state: AffectiveState | None = None,
         stimulus: Stimulus | None = None,
+        memories: list[str] | None = None,
     ) -> str:
         provider = config.provider.lower()
         if provider == "gemini":
@@ -88,7 +89,7 @@ class UnifiedLLMClient:
             return await self._call_anthropic(system_prompt, messages, config)
         if provider == "ollama":
             return await self._call_ollama(system_prompt, messages, config)
-        return self._demo_response(messages, state, stimulus)
+        return self._demo_response(messages, state, stimulus, memories)
 
     async def stream_generate(
         self,
@@ -97,15 +98,28 @@ class UnifiedLLMClient:
         config: LLMConfig,
         state: AffectiveState | None = None,
         stimulus: Stimulus | None = None,
+        memories: list[str] | None = None,
     ) -> AsyncIterator[str]:
-        """Yield response chunks smoothly (native or chunked fallback)."""
-        full_text = await self.generate(
-            system_prompt=system_prompt,
-            messages=messages,
-            config=config,
-            state=state,
-            stimulus=stimulus,
-        )
+        """Yield tokens natively for cloud/Ollama providers or smoothly in Demo mode."""
+        provider = config.provider.lower()
+        if provider == "openai":
+            async for chunk in self._stream_openai(system_prompt, messages, config):
+                yield chunk
+            return
+        if provider == "gemini":
+            async for chunk in self._stream_gemini(system_prompt, messages, config):
+                yield chunk
+            return
+        if provider == "anthropic":
+            async for chunk in self._stream_anthropic(system_prompt, messages, config):
+                yield chunk
+            return
+        if provider == "ollama":
+            async for chunk in self._stream_ollama(system_prompt, messages, config):
+                yield chunk
+            return
+
+        full_text = self._demo_response(messages, state, stimulus, memories)
         words = full_text.split(" ")
         for idx, word in enumerate(words):
             yield word + (" " if idx < len(words) - 1 else "")
@@ -118,11 +132,13 @@ class UnifiedLLMClient:
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{config.model}:generateContent?key={config.api_key}"
         )
-        contents = []
-        for msg in messages:
-            role = "model" if msg["role"] == "assistant" else "user"
-            contents.append({"role": role, "parts": [{"text": msg["content"]}]})
-
+        contents = [
+            {
+                "role": "model" if msg["role"] == "assistant" else "user",
+                "parts": [{"text": msg["content"]}],
+            }
+            for msg in messages
+        ]
         payload = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
@@ -137,6 +153,41 @@ class UnifiedLLMClient:
             return "hmm my brain blanked for a sec, say that again? 👀"
         parts = candidates[0].get("content", {}).get("parts", [])
         return "".join(p.get("text", "") for p in parts).strip()
+
+    async def _stream_gemini(
+        self, system_prompt: str, messages: list[dict[str, str]], config: LLMConfig
+    ) -> AsyncIterator[str]:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{config.model}:streamGenerateContent?alt=sse&key={config.api_key}"
+        )
+        contents = [
+            {
+                "role": "model" if msg["role"] == "assistant" else "user",
+                "parts": [{"text": msg["content"]}],
+            }
+            for msg in messages
+        ]
+        payload = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": contents,
+            "generationConfig": {"temperature": config.temperature, "maxOutputTokens": 600},
+        }
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            async with client.stream("POST", url, json=payload) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if not raw or raw == "[DONE]":
+                        continue
+                    data = json.loads(raw)
+                    for cand in data.get("candidates", []):
+                        for part in cand.get("content", {}).get("parts", []):
+                            txt = part.get("text", "")
+                            if txt:
+                                yield txt
 
     async def _call_openai(
         self, system_prompt: str, messages: list[dict[str, str]], config: LLMConfig
@@ -155,6 +206,33 @@ class UnifiedLLMClient:
             resp.raise_for_status()
             data = resp.json()
         return data["choices"][0]["message"]["content"].strip()
+
+    async def _stream_openai(
+        self, system_prompt: str, messages: list[dict[str, str]], config: LLMConfig
+    ) -> AsyncIterator[str]:
+        base = config.base_url.rstrip("/") if config.base_url else "https://api.openai.com/v1"
+        url = f"{base}/chat/completions"
+        payload = {
+            "model": config.model,
+            "temperature": config.temperature,
+            "max_tokens": 600,
+            "stream": True,
+            "messages": [{"role": "system", "content": system_prompt}, *messages],
+        }
+        headers = {"Authorization": f"Bearer {config.api_key}", "Content-Type": "application/json"}
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if not raw or raw == "[DONE]":
+                        continue
+                    chunk = json.loads(raw)
+                    delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content")
+                    if delta:
+                        yield delta
 
     async def _call_anthropic(
         self, system_prompt: str, messages: list[dict[str, str]], config: LLMConfig
@@ -179,6 +257,38 @@ class UnifiedLLMClient:
         blocks = data.get("content", [])
         return "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
 
+    async def _stream_anthropic(
+        self, system_prompt: str, messages: list[dict[str, str]], config: LLMConfig
+    ) -> AsyncIterator[str]:
+        url = "https://api.anthropic.com/v1/messages"
+        headers = {
+            "x-api-key": config.api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        payload = {
+            "model": config.model,
+            "max_tokens": 600,
+            "temperature": config.temperature,
+            "stream": True,
+            "system": system_prompt,
+            "messages": messages,
+        }
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if not raw:
+                        continue
+                    evt = json.loads(raw)
+                    if evt.get("type") == "content_block_delta":
+                        txt = evt.get("delta", {}).get("text", "")
+                        if txt:
+                            yield txt
+
     async def _call_ollama(
         self, system_prompt: str, messages: list[dict[str, str]], config: LLMConfig
     ) -> str:
@@ -196,13 +306,36 @@ class UnifiedLLMClient:
             data = resp.json()
         return data.get("message", {}).get("content", "").strip()
 
+    async def _stream_ollama(
+        self, system_prompt: str, messages: list[dict[str, str]], config: LLMConfig
+    ) -> AsyncIterator[str]:
+        base = config.base_url.rstrip("/") or "http://localhost:11434"
+        url = f"{base}/api/chat"
+        payload = {
+            "model": config.model,
+            "stream": True,
+            "options": {"temperature": config.temperature},
+            "messages": [{"role": "system", "content": system_prompt}, *messages],
+        }
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            async with client.stream("POST", url, json=payload) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line.strip():
+                        continue
+                    data = json.loads(line)
+                    txt = data.get("message", {}).get("content", "")
+                    if txt:
+                        yield txt
+
     @staticmethod
     def _demo_response(
         messages: list[dict[str, str]],
         state: AffectiveState | None,
         stimulus: Stimulus | None,
+        memories: list[str] | None = None,
     ) -> str:
-        """Context-aware local simulator so users can test PAD transitions without API keys."""
+        """Context- and memory-aware local simulator for testing PAD transitions without API keys."""
         last_user = messages[-1]["content"].strip() if messages else ""
         lower = last_user.lower()
         archetype = state.archetype_key if state else "chill"
@@ -216,43 +349,45 @@ class UnifiedLLMClient:
                 "(Tip: add a Gemini, OpenAI, Claude, or Ollama key in Settings for full live reasoning!)"
             )
 
+        if "my name is " in lower:
+            name = last_user.split("my name is ", 1)[-1].split()[0].strip(".,!?")
+            return f"oh nice to actually meet you {name}! gonna remember that 😌 what are you up to today?"
+
+        if ("remember" in lower or "who am i" in lower) and memories:
+            return f"of course I remember — {memories[0].replace('User mentioned: ', '')} 👀"
+
         if archetype == "guarded" or intent == "hostile":
-            replies = [
+            return random.choice([
                 "alright, chill. we can talk when you're not snapping at me 😐",
                 "yeah, not really vibing with that tone. what's actually going on?",
                 "okay. taking a step back for a second 😶",
-            ]
-            return random.choice(replies)
+            ])
 
         if archetype == "empathetic" or intent == "venting":
-            replies = [
+            return random.choice([
                 "ugh no, I'm really sorry you're dealing with that 🫂 take a breather first — what happened?",
                 "honestly that sounds exhausting 🥺 don't even try to fix everything tonight, just vent it out",
                 "man that's actually so unfair 🤍 I'm right here if you just wanna talk through it",
-            ]
-            return random.choice(replies)
+            ])
 
         if archetype == "hyped" or intent == "hype":
-            replies = [
+            return random.choice([
                 "WAIT NO WAY!! LETS GOOOO 🔥🥳 knew you were gonna pull it off!!",
                 "BROOO THATS MASSIVE 😭🔥 celebrate properly tonight!!",
                 "YESSS 🙌🔥 tell me literally everything, how did it feel??",
-            ]
-            return random.choice(replies)
+            ])
 
         if archetype == "playful" or intent == "banter":
             if rapport >= 0.5:
-                replies = [
+                return random.choice([
                     "nah you did NOT just say that with a straight face 💀👀",
                     "wait hold on let's unpack that chaos real quick 😭😏",
                     "okay main character energy, I see you 🙃👀",
-                ]
-            else:
-                replies = [
-                    "wait what are you even plotting right now 👀💀",
-                    "lmaooo okay fair enough 😏",
-                ]
-            return random.choice(replies)
+                ])
+            return random.choice([
+                "wait what are you even plotting right now 👀💀",
+                "lmaooo okay fair enough 😏",
+            ])
 
         if any(g in lower for g in ["hi", "hey", "hello", "yo", "sup", "what's up", "whats up"]):
             return random.choice([
