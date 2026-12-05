@@ -1,25 +1,15 @@
-"""Fast emotion, arousal, intent, question-type, and crisis stimulus classifier."""
+"""Multi-dimensional context-aware emotion & user-vs-assistant affect classifier."""
 
 from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass, field
 from typing import Any
 
 from src.config import get_emotion_profiles
+from src.engine.safety import SafetyGate
 from src.engine.state_machine import Stimulus, clamp
-
-# High-recall crisis phrases that immediately bypass playful persona.
-CRISIS_PATTERNS = [
-    r"\bkill myself\b",
-    r"\bwant to die\b",
-    r"\bend my life\b",
-    r"\bsuicid(e|al)\b",
-    r"\bself[- ]?harm\b",
-    r"\bcut(ting)? myself\b",
-    r"\bno reason to live\b",
-    r"\bdon'?t want to be here anymore\b",
-]
 
 HOSTILE_TERMS = [
     "shut up", "useless", "stupid", "idiot", "trash", "garbage", "hate you",
@@ -29,14 +19,15 @@ HOSTILE_TERMS = [
 HYPE_TERMS = [
     "passed", "promoted", "got the job", "got the offer", "offer letter", "won",
     "accepted", "lets go", "let's go", "omg", "amazing", "awesome", "hyped",
-    "excited", "yay", "woohoo", "finally", "crushed it", "nailed it", "dream come true",
+    "excited", "yay", "woohoo", "finally", "crushed it", "nailed it",
+    "dream come true", "completed my project", "finished my project", "got the internship",
 ]
 
 VENTING_TERMS = [
     "exhausted", "drained", "tired", "rough day", "bad day", "stressed", "stressing",
     "overwhelmed", "burned out", "burnt out", "anxious", "sad", "crying", "cried",
     "lonely", "heartbroken", "failed", "bombed", "blamed me", "unfair", "depressed",
-    "hopeless", "struggling", "miserable", "burnt",
+    "hopeless", "struggling", "miserable", "burnt", "nobody cared", "disappointed",
 ]
 
 PRAISE_TERMS = [
@@ -58,7 +49,6 @@ SERIOUS_TECH_TERMS = [
 
 
 def _contains_any_term(lower_text: str, terms: list[str]) -> bool:
-    """Match whole words/phrases using word boundaries so 'fr' never matches 'from'."""
     for term in terms:
         pattern = r"\b" + re.escape(term) + r"\b"
         if re.search(pattern, lower_text):
@@ -66,8 +56,54 @@ def _contains_any_term(lower_text: str, terms: list[str]) -> bool:
     return False
 
 
+@dataclass
+class UserAffectAnalysis:
+    """Structured multi-dimensional analysis of the user's emotional state."""
+
+    primary_emotion: str = "neutral"
+    secondary_emotion: str | None = None
+    valence: float = 0.0
+    arousal: float = 0.0
+    intensity: float = 0.35
+    intent: str = "casual"
+    context: str = "general_chat"
+    needs: list[str] = field(default_factory=list)
+    confidence: float = 0.70
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "primary_emotion": self.primary_emotion,
+            "secondary_emotion": self.secondary_emotion,
+            "valence": round(self.valence, 3),
+            "arousal": round(self.arousal, 3),
+            "intensity": round(self.intensity, 3),
+            "intent": self.intent,
+            "context": self.context,
+            "needs": self.needs,
+            "confidence": round(self.confidence, 3),
+        }
+
+
+@dataclass
+class AssistantExpressionTarget:
+    """Separates how Aura chooses to express itself from what the user feels."""
+
+    mode: str = "warm_casual"
+    warmth: float = 0.75
+    directness: float = 0.65
+    energy: float = 0.45
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "warmth": round(self.warmth, 3),
+            "directness": round(self.directness, 3),
+            "energy": round(self.energy, 3),
+        }
+
+
 class StimulusClassifier:
-    """Hybrid heuristic + optional LLM micro-classifier for affective state updates."""
+    """Multi-dimensional affect analyzer producing separate user_affect and assistant_expression."""
 
     def __init__(self) -> None:
         self.profiles = get_emotion_profiles()
@@ -75,24 +111,37 @@ class StimulusClassifier:
         self.rapport_gain = float(physics["rapport_gain_positive"])
         self.rapport_loss = float(physics["rapport_loss_hostile"])
 
-    def classify_heuristic(self, text: str) -> Stimulus:
+    def analyze_multidimensional(self, text: str) -> tuple[UserAffectAnalysis, AssistantExpressionTarget, Stimulus]:
         cleaned = text.strip()
         lower = cleaned.lower()
 
-        # 1. Crisis Safety Check (highest priority)
-        for pattern in CRISIS_PATTERNS:
-            if re.search(pattern, lower):
-                return Stimulus(
-                    delta_pleasure=-0.5,
-                    delta_arousal=-0.4,
-                    delta_dominance=-0.3,
-                    intent="crisis",
-                    rapport_delta=0.0,
-                    is_crisis=True,
-                    is_casual=False,
-                    confidence=0.99,
-                    reason="Crisis safety pattern detected",
-                )
+        safety = SafetyGate().check_input(cleaned)
+        if safety.crisis_triggered:
+            ua = UserAffectAnalysis(
+                primary_emotion="severe_distress",
+                valence=-1.0,
+                arousal=-0.4,
+                intensity=1.0,
+                intent="crisis",
+                context="crisis_safety",
+                needs=["immediate_support", "crisis_resources"],
+                confidence=0.99,
+            )
+            ae = AssistantExpressionTarget(mode="crisis_care", warmth=0.90, directness=0.85, energy=0.20)
+            stim = Stimulus(
+                delta_pleasure=-0.5,
+                delta_arousal=-0.4,
+                delta_dominance=-0.3,
+                intent="crisis",
+                rapport_delta=0.0,
+                is_crisis=True,
+                is_casual=False,
+                intensity=1.0,
+                confidence=0.99,
+                reason="Crisis safety pattern detected",
+            )
+            return ua, ae, stim
+        word_count = len(cleaned.split())
 
         exclamations = cleaned.count("!")
         questions = cleaned.count("?")
@@ -103,135 +152,261 @@ class StimulusClassifier:
         negative_emojis = any(e in cleaned for e in ["😢", "😭", "💔", "😞", "😔", "😡", "🤬"])
         banter_emojis = any(e in cleaned for e in ["💀", "👀", "🙃", "😏", "🤡"])
 
-        # 2. Hostility check
-        if _contains_any_term(lower, HOSTILE_TERMS):
-            return Stimulus(
-                delta_pleasure=-0.85,
-                delta_arousal=0.45,
-                delta_dominance=0.35,
+        has_hype = _contains_any_term(lower, HYPE_TERMS) or (is_shouty and exclamations >= 1) or (exclamations >= 2 and positive_emojis)
+        has_vent = _contains_any_term(lower, VENTING_TERMS) or negative_emojis
+        has_hostile = _contains_any_term(lower, HOSTILE_TERMS)
+        has_tech = _contains_any_term(lower, SERIOUS_TECH_TERMS) or len(cleaned) > 260
+        has_banter = _contains_any_term(lower, BANTER_TERMS) or banter_emojis
+        has_praise = _contains_any_term(lower, PRAISE_TERMS) or positive_emojis
+
+        # Extract context topic
+        context = "general_chat"
+        if any(k in lower for k in ["project", "startup", "app", "work", "boss", "job", "internship", "exam"]):
+            context = "work_or_achievement"
+        elif has_tech:
+            context = "technical_inquiry"
+
+        # 1. Mixed-emotion detection: Accomplishment + Exhaustion / Disappointment
+        if has_hype and has_vent:
+            if any(k in lower for k in ["nobody cared", "disappointed", "ignored", "didn't care"]):
+                ua = UserAffectAnalysis(
+                    primary_emotion="disappointment",
+                    secondary_emotion="pride",
+                    valence=-0.35,
+                    arousal=-0.25,
+                    intensity=0.80,
+                    intent="mixed_venting",
+                    context=context,
+                    needs=["validation", "acknowledgement"],
+                    confidence=0.90,
+                )
+                ae = AssistantExpressionTarget(mode="validating_encouragement", warmth=0.92, directness=0.60, energy=0.35)
+                stim = Stimulus(
+                    delta_pleasure=-0.25, delta_arousal=-0.35, delta_dominance=-0.15,
+                    intent="venting", rapport_delta=self.rapport_gain, is_casual=True,
+                    intensity=0.80, confidence=0.90,
+                    reason="Mixed emotion: pride tempered by disappointment",
+                )
+                return ua, ae, stim
+
+            ua = UserAffectAnalysis(
+                primary_emotion="exhaustion",
+                secondary_emotion="relief_accomplishment",
+                valence=0.10,
+                arousal=-0.50,
+                intensity=0.78,
+                intent="mixed_accomplishment_exhaustion",
+                context=context,
+                needs=["acknowledgement", "emotional_support", "rest_encouragement"],
+                confidence=0.91,
+            )
+            ae = AssistantExpressionTarget(mode="proud_gentle_comfort", warmth=0.92, directness=0.55, energy=0.32)
+            stim = Stimulus(
+                delta_pleasure=0.22, delta_arousal=-0.55, delta_dominance=-0.10,
+                intent="venting", rapport_delta=self.rapport_gain, is_casual=True,
+                intensity=0.78, confidence=0.91,
+                reason="Mixed emotion: major accomplishment alongside physical/mental exhaustion",
+            )
+            return ua, ae, stim
+
+        # 2. Hostility (separate user hostility from Aura's calm boundary expression)
+        if has_hostile:
+            ua = UserAffectAnalysis(
+                primary_emotion="anger_frustration",
+                valence=-0.85,
+                arousal=0.65,
+                intensity=0.82,
                 intent="hostile",
-                rapport_delta=-self.rapport_loss,
-                is_casual=True,
+                context="interpersonal_friction",
+                needs=["calm_boundary"],
                 confidence=0.88,
-                reason="Hostile or dismissive tone detected",
             )
+            ae = AssistantExpressionTarget(mode="calm_boundary", warmth=0.25, directness=0.90, energy=0.30)
+            stim = Stimulus(
+                delta_pleasure=-0.80, delta_arousal=0.35, delta_dominance=0.40,
+                intent="hostile", rapport_delta=-self.rapport_loss, is_casual=True,
+                intensity=0.82, confidence=0.88,
+                reason="Hostile or dismissive tone directed at assistant",
+            )
+            return ua, ae, stim
 
-        # 3. Venting / Sadness / Stress (checked BEFORE tech words so "python is stressing me out" is venting)
-        if _contains_any_term(lower, VENTING_TERMS) or negative_emojis:
-            return Stimulus(
-                delta_pleasure=-0.30,
-                delta_arousal=-0.65,
-                delta_dominance=-0.35,
+        # 3. Venting / Distress
+        if has_vent:
+            ua = UserAffectAnalysis(
+                primary_emotion="distress_fatigue",
+                valence=-0.65,
+                arousal=-0.45,
+                intensity=0.76,
                 intent="venting",
-                rapport_delta=self.rapport_gain,
-                is_casual=True,
+                context=context,
+                needs=["empathy", "listening"],
                 confidence=0.86,
-                reason="Emotional vulnerability or venting detected",
             )
+            ae = AssistantExpressionTarget(mode="empathetic_support", warmth=0.94, directness=0.50, energy=0.25)
+            stim = Stimulus(
+                delta_pleasure=-0.25, delta_arousal=-0.65, delta_dominance=-0.30,
+                intent="venting", rapport_delta=self.rapport_gain, is_casual=True,
+                intensity=0.76, confidence=0.86,
+                reason="Emotional vulnerability or distress expressed",
+            )
+            return ua, ae, stim
 
-        # 4. Hype / Celebration
-        if (
-            _contains_any_term(lower, HYPE_TERMS)
-            or (is_shouty and exclamations >= 1)
-            or (exclamations >= 2 and positive_emojis)
-        ):
-            return Stimulus(
-                delta_pleasure=0.85,
-                delta_arousal=0.90,
-                delta_dominance=0.45,
+        # 4. Hype / Major celebration (intensity scaled by magnitude cues)
+        if has_hype:
+            is_major = any(k in lower for k in ["offer", "job", "internship", "passed", "promoted", "completed", "finished", "won"])
+            intensity = 0.90 if (is_major or is_shouty) else 0.58
+            ua = UserAffectAnalysis(
+                primary_emotion="excitement_pride",
+                valence=0.88,
+                arousal=0.85,
+                intensity=intensity,
                 intent="hype",
-                rapport_delta=self.rapport_gain,
-                is_casual=True,
+                context=context,
+                needs=["celebration", "shared_joy"],
                 confidence=0.88,
-                reason="High-energy excitement or celebration",
             )
+            ae = AssistantExpressionTarget(mode="celebratory_hype", warmth=0.88, directness=0.70, energy=0.92)
+            stim = Stimulus(
+                delta_pleasure=0.85, delta_arousal=0.90, delta_dominance=0.45,
+                intent="hype", rapport_delta=self.rapport_gain, is_casual=True,
+                intensity=intensity, confidence=0.88,
+                reason="High-energy milestone or celebration",
+            )
+            return ua, ae, stim
 
-        # 5. Serious / technical / long factual query check
-        if _contains_any_term(lower, SERIOUS_TECH_TERMS) or len(cleaned) > 260:
-            return Stimulus(
-                delta_pleasure=0.05,
-                delta_arousal=-0.10,
-                delta_dominance=0.15,
+        # 5. Serious / Technical inquiry
+        if has_tech:
+            ua = UserAffectAnalysis(
+                primary_emotion="curiosity_focus",
+                valence=0.05,
+                arousal=0.10,
+                intensity=0.45,
                 intent="serious",
-                rapport_delta=0.01,
-                is_casual=False,
-                confidence=0.82,
-                reason="Serious or technical inquiry detected",
+                context="technical_inquiry",
+                needs=["accurate_answer", "clarity"],
+                confidence=0.84,
             )
+            ae = AssistantExpressionTarget(mode="crisp_helpful", warmth=0.60, directness=0.92, energy=0.45)
+            stim = Stimulus(
+                delta_pleasure=0.05, delta_arousal=-0.10, delta_dominance=0.15,
+                intent="serious", rapport_delta=0.01, is_casual=False,
+                intensity=0.45, confidence=0.84,
+                reason="Serious or technical inquiry requiring clarity",
+            )
+            return ua, ae, stim
 
-        # 6. Banter / Playful teasing
-        if _contains_any_term(lower, BANTER_TERMS) or banter_emojis:
-            return Stimulus(
-                delta_pleasure=0.35,
-                delta_arousal=0.55,
-                delta_dominance=0.50,
+        # 6. Banter / Playful
+        if has_banter:
+            ua = UserAffectAnalysis(
+                primary_emotion="amusement",
+                valence=0.45,
+                arousal=0.55,
+                intensity=0.62,
                 intent="banter",
-                rapport_delta=self.rapport_gain * 0.8,
-                is_casual=True,
+                context="playful_banter",
+                needs=["wit", "playfulness"],
                 confidence=0.82,
-                reason="Playful slang or banter markers",
             )
+            ae = AssistantExpressionTarget(mode="playful_banter", warmth=0.75, directness=0.80, energy=0.72)
+            stim = Stimulus(
+                delta_pleasure=0.35, delta_arousal=0.55, delta_dominance=0.50,
+                intent="banter", rapport_delta=self.rapport_gain * 0.8, is_casual=True,
+                intensity=0.62, confidence=0.82,
+                reason="Playful banter or humor markers",
+            )
+            return ua, ae, stim
 
-        # 7. Warm praise / gratitude
-        if _contains_any_term(lower, PRAISE_TERMS) or positive_emojis:
-            return Stimulus(
-                delta_pleasure=0.50,
-                delta_arousal=0.20,
-                delta_dominance=0.15,
+        # 7. Praise / Gratitude
+        if has_praise:
+            ua = UserAffectAnalysis(
+                primary_emotion="gratitude_warmth",
+                valence=0.60,
+                arousal=0.20,
+                intensity=0.55,
                 intent="praise",
-                rapport_delta=self.rapport_gain,
-                is_casual=True,
-                confidence=0.80,
+                context="rapport_building",
+                needs=["warm_acknowledgement"],
+                confidence=0.82,
+            )
+            ae = AssistantExpressionTarget(mode="warm_appreciative", warmth=0.90, directness=0.65, energy=0.55)
+            stim = Stimulus(
+                delta_pleasure=0.50, delta_arousal=0.20, delta_dominance=0.15,
+                intent="praise", rapport_delta=self.rapport_gain, is_casual=True,
+                intensity=0.55, confidence=0.82,
                 reason="Warmth or appreciation expressed",
             )
+            return ua, ae, stim
 
-        # 8. Default casual chat (including casual questions!)
-        arousal_bump = 0.12 if (exclamations > 0 or questions > 0) else -0.05
+        # 8. Short / Ambiguous utterance -> low confidence, gentle neutral bump
+        if word_count <= 2 and not questions and not exclamations:
+            ua = UserAffectAnalysis(
+                primary_emotion="uncertain_neutral",
+                valence=0.0,
+                arousal=-0.10,
+                intensity=0.20,
+                intent="casual",
+                context="brief_ack",
+                needs=["light_engagement"],
+                confidence=0.42,
+            )
+            ae = AssistantExpressionTarget(mode="relaxed_casual", warmth=0.70, directness=0.65, energy=0.40)
+            stim = Stimulus(
+                delta_pleasure=0.05, delta_arousal=-0.05, delta_dominance=0.0,
+                intent="casual", rapport_delta=0.01, is_casual=True,
+                intensity=0.20, confidence=0.42,
+                reason="Brief ambiguous message (low confidence)",
+            )
+            return ua, ae, stim
+
+        # 9. Everyday casual chat or casual question
         is_q = questions > 0 or bool(
             re.match(r"^(what|why|how|who|where|when|should|can|could|suggest|recommend|tell me)\b", lower)
         )
-        return Stimulus(
+        ua = UserAffectAnalysis(
+            primary_emotion="curiosity" if is_q else "relaxed",
+            valence=0.20,
+            arousal=0.10 if is_q else -0.05,
+            intensity=0.40,
+            intent="casual",
+            context="casual_question" if is_q else "general_chat",
+            needs=["helpful_answer", "warm_tone"] if is_q else ["conversational_presence"],
+            confidence=0.74,
+        )
+        ae = AssistantExpressionTarget(mode="warm_casual", warmth=0.78, directness=0.72, energy=0.48)
+        stim = Stimulus(
             delta_pleasure=0.15,
-            delta_arousal=arousal_bump,
+            delta_arousal=0.12 if (exclamations > 0 or questions > 0) else -0.05,
             delta_dominance=0.05,
             intent="casual",
             rapport_delta=0.02,
             is_casual=True,
-            confidence=0.75,
+            intensity=0.40,
+            confidence=0.74,
             reason="Casual question" if is_q else "Everyday casual conversation",
         )
+        return ua, ae, stim
+
+    def classify_heuristic(self, text: str) -> Stimulus:
+        _, _, stim = self.analyze_multidimensional(text)
+        return stim
 
     @staticmethod
     def build_llm_classifier_prompt(text: str) -> str:
         return (
-            "Analyze the user message for emotional state update. "
+            "Analyze the user message for multi-dimensional emotional state update. "
             "Return ONLY valid JSON with keys: "
-            "delta_pleasure (-1..1), delta_arousal (-1..1), delta_dominance (-1..1), "
-            "intent (casual|hype|venting|banter|serious|praise|hostile|crisis), "
-            "is_casual (boolean), reason (short string).\n\n"
+            "primary_emotion, secondary_emotion (or null), delta_pleasure (-1..1), delta_arousal (-1..1), "
+            "delta_dominance (-1..1), intensity (0..1), confidence (0..1), "
+            "intent (casual|hype|venting|banter|serious|praise|hostile), is_casual (boolean), reason (short string).\n\n"
             f"User message: {json.dumps(text)}"
         )
 
-    def parse_llm_classification(self, raw_json: str, fallback_text: str) -> Stimulus:
-        heuristic = self.classify_heuristic(fallback_text)
-        if heuristic.is_crisis:
-            return heuristic
+    def parse_llm_classification(self, raw_json: str, fallback_text: str) -> tuple[UserAffectAnalysis, AssistantExpressionTarget, Stimulus]:
+        ua, ae, heuristic = self.analyze_multidimensional(fallback_text)
         try:
             match = re.search(r"\{.*\}", raw_json, re.DOTALL)
             payload: dict[str, Any] = json.loads(match.group(0) if match else raw_json)
             intent = str(payload.get("intent", heuristic.intent)).lower()
-            if intent == "crisis":
-                return Stimulus(
-                    delta_pleasure=-0.5,
-                    delta_arousal=-0.4,
-                    delta_dominance=-0.3,
-                    intent="crisis",
-                    rapport_delta=0.0,
-                    is_crisis=True,
-                    is_casual=False,
-                    confidence=0.95,
-                    reason=str(payload.get("reason", "Crisis detected by classifier")),
-                )
             rapport_delta = (
                 -self.rapport_loss
                 if intent == "hostile"
@@ -239,7 +414,13 @@ class StimulusClassifier:
                 if intent in {"hype", "venting", "praise", "banter"}
                 else 0.02
             )
-            return Stimulus(
+            intensity = clamp(float(payload.get("intensity", heuristic.intensity)), 0.1, 1.0)
+            confidence = clamp(float(payload.get("confidence", 0.88)), 0.1, 1.0)
+            ua.primary_emotion = str(payload.get("primary_emotion", ua.primary_emotion))
+            ua.secondary_emotion = payload.get("secondary_emotion", ua.secondary_emotion)
+            ua.intensity = intensity
+            ua.confidence = confidence
+            stim = Stimulus(
                 delta_pleasure=clamp(float(payload.get("delta_pleasure", heuristic.delta_pleasure))),
                 delta_arousal=clamp(float(payload.get("delta_arousal", heuristic.delta_arousal))),
                 delta_dominance=clamp(float(payload.get("delta_dominance", heuristic.delta_dominance))),
@@ -247,8 +428,10 @@ class StimulusClassifier:
                 rapport_delta=rapport_delta,
                 is_crisis=False,
                 is_casual=bool(payload.get("is_casual", intent != "serious")),
-                confidence=0.90,
-                reason=str(payload.get("reason", "LLM-classified stimulus")),
+                intensity=intensity,
+                confidence=confidence,
+                reason=str(payload.get("reason", "LLM-classified multi-dimensional stimulus")),
             )
+            return ua, ae, stim
         except Exception:
-            return heuristic
+            return ua, ae, heuristic

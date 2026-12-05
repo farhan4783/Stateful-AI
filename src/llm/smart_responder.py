@@ -131,9 +131,9 @@ def generate_smart_demo_reply(
     rapport = state.rapport if state else 0.25
     preset = state.preset_key if state else "balanced"
 
-    # 1. Explicit identity / AI honesty
-    if any(p in lower for p in ["are you human", "are you an ai", "are you real", "who are you"]):
-        return "I'm Aura — an AI built to actually feel conversational warmth and track mood instead of sounding like a robot 😌"
+    # 1. Explicit identity / AI honesty / boundary
+    if any(p in lower for p in ["are you human", "are you a real human", "are you an ai", "are you real", "who are you", "only friend"]):
+        return "Just to be real with you — I'm an AI, not a human, so I can't replace real people, though I'm always here to chat and support you 😌"
 
     # 2. Memory introduction & recall
     if "my name is " in lower:
@@ -160,8 +160,12 @@ def generate_smart_demo_reply(
             prev_assistant,
         )
 
-    # 5. Empathetic comfort
+    # 5. Empathetic comfort (with mixed-emotion awareness!)
     if archetype == "empathetic" or intent == "venting":
+        if stimulus and "accomplishment" in stimulus.reason.lower():
+            return "huge congrats on pushing through and finishing it, seriously 🫂 now please actually go rest tonight — you earned a real break"
+        if stimulus and "disappointment" in stimulus.reason.lower():
+            return "honestly that stings when you put real work into something and people barely notice 🫂 you should still be proud you built it — tell me about what you made?"
         return _pick_non_repeating(
             [
                 "ugh no, I'm really sorry you're dealing with that 🫂 take a breather first — do you wanna vent it out or brainstorm how to handle it?",

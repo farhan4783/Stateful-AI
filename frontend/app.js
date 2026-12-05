@@ -53,6 +53,16 @@ const el = {
   cfgDecay: document.getElementById("cfgDecay"),
   alphaReadout: document.getElementById("alphaReadout"),
   decayReadout: document.getElementById("decayReadout"),
+  cfgWarmth: document.getElementById("cfgWarmth"),
+  cfgExpr: document.getElementById("cfgExpr"),
+  cfgDirect: document.getElementById("cfgDirect"),
+  cfgEmojiFreq: document.getElementById("cfgEmojiFreq"),
+  warmthReadout: document.getElementById("warmthReadout"),
+  exprReadout: document.getElementById("exprReadout"),
+  directReadout: document.getElementById("directReadout"),
+  emojiFreqReadout: document.getElementById("emojiFreqReadout"),
+  cfgToneLock: document.getElementById("cfgToneLock"),
+  cfgMemoryEnabled: document.getElementById("cfgMemoryEnabled"),
   compareModal: document.getElementById("compareModal"),
   closeCompareBtn: document.getElementById("closeCompareBtn"),
   compareInput: document.getElementById("compareInput"),
@@ -64,6 +74,7 @@ const el = {
   analyticsModal: document.getElementById("analyticsModal"),
   closeAnalyticsBtn: document.getElementById("closeAnalyticsBtn"),
   analyticsBody: document.getElementById("analyticsBody"),
+  runBenchmarkBtn: document.getElementById("runBenchmarkBtn"),
   exportAllSftBtn: document.getElementById("exportAllSftBtn"),
   exportAllDpoBtn: document.getElementById("exportAllDpoBtn"),
   exportGoldenDpoBtn: document.getElementById("exportGoldenDpoBtn"),
@@ -71,6 +82,7 @@ const el = {
   closeMemoriesBtn: document.getElementById("closeMemoriesBtn"),
   doneMemoriesBtn: document.getElementById("doneMemoriesBtn"),
   refreshMemoriesBtn: document.getElementById("refreshMemoriesBtn"),
+  resetRelBtn: document.getElementById("resetRelBtn"),
   memoriesList: document.getElementById("memoriesList"),
   chatTitle: document.getElementById("chatTitle"),
   chatSubtitle: document.getElementById("chatSubtitle"),
@@ -90,10 +102,12 @@ const el = {
   rapportTierLabel: document.getElementById("rapportTierLabel"),
   rapportScore: document.getElementById("rapportScore"),
   barRapport: document.getElementById("barRapport"),
+  userAffectVal: document.getElementById("userAffectVal"),
+  auraExprVal: document.getElementById("auraExprVal"),
   stimIntent: document.getElementById("stimIntent"),
-  stimMode: document.getElementById("stimMode"),
   stimEval: document.getElementById("stimEval"),
   stimReason: document.getElementById("stimReason"),
+  transitionExplain: document.getElementById("transitionExplain"),
   recalledList: document.getElementById("recalledList"),
   togglePromptBtn: document.getElementById("togglePromptBtn"),
   promptInspector: document.getElementById("promptInspector"),
@@ -131,7 +145,16 @@ function speakWithPad(text, affectiveState) {
   window.speechSynthesis.speak(utter);
 }
 
-function applyAuraTelemetry(affectiveState, stimulus = null, occ = null, memories = null, systemPrompt = null, evaluation = null) {
+function applyAuraTelemetry(
+  affectiveState,
+  stimulus = null,
+  occ = null,
+  memories = null,
+  systemPrompt = null,
+  evaluation = null,
+  userAffect = null,
+  assistantExpr = null
+) {
   if (!affectiveState) return;
   const root = document.documentElement;
   root.style.setProperty("--aura-primary", affectiveState.aura_color || "#10b981");
@@ -167,10 +190,21 @@ function applyAuraTelemetry(affectiveState, stimulus = null, occ = null, memorie
   const pLabel = state.settings.provider || "demo";
   el.chatSubtitle.textContent = `${affectiveState.archetype_label || "Chill"} • ${pLabel}`;
 
+  if (userAffect) {
+    const sec = userAffect.secondary_emotion ? ` + ${userAffect.secondary_emotion}` : "";
+    el.userAffectVal.textContent = `${userAffect.primary_emotion}${sec} (${Math.round((userAffect.confidence || 0) * 100)}%)`;
+  }
+  if (assistantExpr) {
+    el.auraExprVal.textContent = `${assistantExpr.mode} (warmth=${assistantExpr.warmth}, energy=${assistantExpr.energy})`;
+  }
   if (stimulus) {
     el.stimIntent.textContent = stimulus.intent;
-    el.stimMode.textContent = stimulus.is_crisis ? "CRISIS SAFETY" : stimulus.is_casual ? "Casual Texting" : "Serious / Tech";
     el.stimReason.textContent = stimulus.reason || "—";
+  }
+  if (affectiveState.transition_explanation && affectiveState.transition_explanation.length > 0) {
+    el.transitionExplain.innerHTML = affectiveState.transition_explanation
+      .map((n) => `<div>→ ${escapeHtml(n)}</div>`)
+      .join("");
   }
   if (evaluation) {
     el.stimEval.textContent = `${Math.round((evaluation.overall_score || 0) * 100)}%`;
@@ -241,7 +275,25 @@ async function renderMemoriesModal() {
   for (const m of memories) {
     const item = document.createElement("div");
     item.className = "memory-item";
-    item.innerHTML = `<div><div class="memory-cat">${escapeHtml(m.category)}</div><div>${escapeHtml(m.summary)}</div></div>`;
+    item.innerHTML = `<div><div class="memory-cat">${escapeHtml(m.memory_type || "episodic")} · ${escapeHtml(m.category)} (${Math.round((m.confidence || 0.85) * 100)}%)</div><div>${escapeHtml(m.summary)}</div></div>`;
+    const btnGroup = document.createElement("div");
+    btnGroup.style.display = "flex";
+    btnGroup.style.gap = "4px";
+    const editBtn = document.createElement("button");
+    editBtn.className = "fb-btn";
+    editBtn.textContent = "✎";
+    editBtn.title = "Edit memory";
+    editBtn.onclick = async () => {
+      const next = prompt("Edit memory:", m.summary);
+      if (next && next.trim()) {
+        await fetch(`/api/memories/${m.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ summary: next.trim() }),
+        });
+        await renderMemoriesModal();
+      }
+    };
     const del = document.createElement("button");
     del.className = "fb-btn";
     del.textContent = "×";
@@ -249,7 +301,9 @@ async function renderMemoriesModal() {
       await fetch(`/api/memories/${m.id}`, { method: "DELETE" });
       await renderMemoriesModal();
     };
-    item.appendChild(del);
+    btnGroup.appendChild(editBtn);
+    btnGroup.appendChild(del);
+    item.appendChild(btnGroup);
     el.memoriesList.appendChild(item);
   }
 }
@@ -434,6 +488,14 @@ async function sendMessage(text) {
       decay: state.settings.decay ? Number(state.settings.decay) : undefined,
       emoji_intensity: state.settings.emoji_intensity || "normal",
       double_text: el.doubleTextToggle.checked,
+      studio_override: {
+        warmth: state.settings.warmth ?? 0.78,
+        expressiveness: state.settings.expressiveness ?? 0.70,
+        directness: state.settings.directness ?? 0.65,
+        emoji_frequency: state.settings.emoji_frequency ?? 0.50,
+        tone_lock: Boolean(state.settings.tone_lock),
+        memory_enabled: state.settings.memory_enabled !== false,
+      },
     };
 
     const res = await fetch("/api/chat/stream", {
@@ -473,7 +535,16 @@ async function sendMessage(text) {
         if (evtName === "meta") {
           state.currentSessionId = parsed.session_id;
           el.providerBadge.textContent = `provider: ${parsed.provider}`;
-          applyAuraTelemetry(parsed.state, parsed.stimulus, parsed.occ, parsed.recalled_memories, parsed.system_prompt);
+          applyAuraTelemetry(
+            parsed.state,
+            parsed.stimulus,
+            parsed.occ,
+            parsed.recalled_memories,
+            parsed.system_prompt,
+            null,
+            parsed.user_affect,
+            parsed.assistant_expression
+          );
         } else if (evtName === "token") {
           streamedText += parsed.token;
           firstHolder.bubble.textContent = streamedText;
@@ -490,7 +561,16 @@ async function sendMessage(text) {
             appendMessageBubble("assistant", bubbles[i], "double-text");
           }
 
-          applyAuraTelemetry(st, null, parsed.occ, null, null, parsed.evaluation);
+          applyAuraTelemetry(
+            st,
+            null,
+            parsed.occ,
+            null,
+            null,
+            parsed.evaluation,
+            parsed.user_affect,
+            parsed.assistant_expression
+          );
           speakWithPad(parsed.reply, st);
         } else if (evtName === "error") {
           firstHolder.bubble.textContent = `oops, something tripped up: ${parsed.error}`;
@@ -612,6 +692,32 @@ el.closeAnalyticsBtn.addEventListener("click", () => el.analyticsModal.classList
 el.exportAllSftBtn.addEventListener("click", () => (window.location.href = "/api/export/all?format=sft"));
 el.exportAllDpoBtn.addEventListener("click", () => (window.location.href = "/api/export/all?format=dpo"));
 el.exportGoldenDpoBtn.addEventListener("click", () => (window.location.href = "/api/export/all?format=dpo&only_golden=true"));
+el.runBenchmarkBtn.addEventListener("click", async () => {
+  el.runBenchmarkBtn.disabled = true;
+  el.runBenchmarkBtn.textContent = "Running...";
+  try {
+    const res = await fetch("/api/benchmark/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: state.settings.provider || "demo", model: state.settings.model || undefined }),
+    });
+    const bm = await res.json();
+    const catHtml = Object.entries(bm.category_scores || {})
+      .map(([c, s]) => `<div class="meter-head"><span>${escapeHtml(c)}</span><strong>${Math.round(s * 100)}%</strong></div>`)
+      .join("");
+    el.analyticsBody.innerHTML = `
+      <div class="stats-grid">
+        <div class="stat-box"><div class="stat-num">${bm.passed_cases}/${bm.total_cases}</div><div class="stat-lbl">Cases Passed</div></div>
+        <div class="stat-box"><div class="stat-num">${Math.round(bm.overall_aura_score * 100)}%</div><div class="stat-lbl">Full Aura Score</div></div>
+        <div class="stat-box"><div class="stat-num">+${Math.round(bm.improvement_delta * 100)}%</div><div class="stat-lbl">vs Unsteered Base</div></div>
+      </div>
+      <div class="telemetry-card"><div class="card-title">Benchmark Category Scores</div>${catHtml}</div>
+    `;
+  } finally {
+    el.runBenchmarkBtn.disabled = false;
+    el.runBenchmarkBtn.textContent = "Run Benchmark Suite";
+  }
+});
 
 el.chatForm.addEventListener("submit", (e) => {
   e.preventDefault();
@@ -642,6 +748,10 @@ el.togglePromptBtn.addEventListener("click", () => el.promptInspector.classList.
 
 el.cfgAlpha.addEventListener("input", () => (el.alphaReadout.textContent = Number(el.cfgAlpha.value).toFixed(2)));
 el.cfgDecay.addEventListener("input", () => (el.decayReadout.textContent = Number(el.cfgDecay.value).toFixed(2)));
+el.cfgWarmth.addEventListener("input", () => (el.warmthReadout.textContent = Number(el.cfgWarmth.value).toFixed(2)));
+el.cfgExpr.addEventListener("input", () => (el.exprReadout.textContent = Number(el.cfgExpr.value).toFixed(2)));
+el.cfgDirect.addEventListener("input", () => (el.directReadout.textContent = Number(el.cfgDirect.value).toFixed(2)));
+el.cfgEmojiFreq.addEventListener("input", () => (el.emojiFreqReadout.textContent = Number(el.cfgEmojiFreq.value).toFixed(2)));
 
 el.settingsBtn.addEventListener("click", () => {
   el.cfgProvider.value = state.settings.provider || "demo";
@@ -651,8 +761,18 @@ el.settingsBtn.addEventListener("click", () => {
   el.cfgEmojiIntensity.value = state.settings.emoji_intensity || "normal";
   el.cfgAlpha.value = state.settings.alpha || 0.55;
   el.cfgDecay.value = state.settings.decay || 0.18;
+  el.cfgWarmth.value = state.settings.warmth ?? 0.78;
+  el.cfgExpr.value = state.settings.expressiveness ?? 0.70;
+  el.cfgDirect.value = state.settings.directness ?? 0.65;
+  el.cfgEmojiFreq.value = state.settings.emoji_frequency ?? 0.50;
+  el.cfgToneLock.checked = Boolean(state.settings.tone_lock);
+  el.cfgMemoryEnabled.checked = state.settings.memory_enabled !== false;
   el.alphaReadout.textContent = Number(el.cfgAlpha.value).toFixed(2);
   el.decayReadout.textContent = Number(el.cfgDecay.value).toFixed(2);
+  el.warmthReadout.textContent = Number(el.cfgWarmth.value).toFixed(2);
+  el.exprReadout.textContent = Number(el.cfgExpr.value).toFixed(2);
+  el.directReadout.textContent = Number(el.cfgDirect.value).toFixed(2);
+  el.emojiFreqReadout.textContent = Number(el.cfgEmojiFreq.value).toFixed(2);
   el.settingsModal.classList.remove("hidden");
 });
 el.closeSettingsBtn.addEventListener("click", () => el.settingsModal.classList.add("hidden"));
@@ -665,11 +785,22 @@ el.saveSettingsBtn.addEventListener("click", () => {
     emoji_intensity: el.cfgEmojiIntensity.value,
     alpha: Number(el.cfgAlpha.value),
     decay: Number(el.cfgDecay.value),
+    warmth: Number(el.cfgWarmth.value),
+    expressiveness: Number(el.cfgExpr.value),
+    directness: Number(el.cfgDirect.value),
+    emoji_frequency: Number(el.cfgEmojiFreq.value),
+    tone_lock: el.cfgToneLock.checked,
+    memory_enabled: el.cfgMemoryEnabled.checked,
   });
   el.settingsModal.classList.add("hidden");
 });
 el.clearSettingsBtn.addEventListener("click", () => {
-  saveSettings({ provider: "demo", model: "", api_key: "", base_url: "", emoji_intensity: "normal", alpha: 0.55, decay: 0.18 });
+  saveSettings({
+    provider: "demo", model: "", api_key: "", base_url: "",
+    emoji_intensity: "normal", alpha: 0.55, decay: 0.18,
+    warmth: 0.78, expressiveness: 0.70, directness: 0.65, emoji_frequency: 0.50,
+    tone_lock: false, memory_enabled: true,
+  });
   el.settingsModal.classList.add("hidden");
 });
 
@@ -680,6 +811,15 @@ el.memoriesBtn.addEventListener("click", async () => {
 el.closeMemoriesBtn.addEventListener("click", () => el.memoriesModal.classList.add("hidden"));
 el.doneMemoriesBtn.addEventListener("click", () => el.memoriesModal.classList.add("hidden"));
 el.refreshMemoriesBtn.addEventListener("click", renderMemoriesModal);
+el.resetRelBtn.addEventListener("click", async () => {
+  if (!state.currentSessionId) return;
+  const res = await fetch(`/api/sessions/${state.currentSessionId}/reset_relationship`, { method: "POST" });
+  if (res.ok) {
+    const sess = await res.json();
+    applyAuraTelemetry(sess.state);
+    await refreshTrajectory(state.currentSessionId);
+  }
+});
 
 async function init() {
   updateProviderBadge();

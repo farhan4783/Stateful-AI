@@ -149,12 +149,13 @@
       </div>
 
       <div class="telemetry-card">
-        <div class="card-title">Last Turn Stimulus &amp; Recall</div>
+        <div class="card-title">Dual Affect &amp; Transition Log</div>
         <div class="stimulus-grid" id="stimulusInfo">
-          <div><span>Intent:</span> <strong id="stimIntent">—</strong></div>
-          <div><span>Mode:</span> <strong id="stimMode">—</strong></div>
-          <div><span>Eval Score:</span> <strong id="stimEval">—</strong></div>
+          <div><span>User Affect:</span> <strong id="userAffectVal">—</strong></div>
+          <div><span>Aura Expression:</span> <strong id="auraExprVal">—</strong></div>
+          <div><span>Intent / Eval:</span> <strong id="stimIntent">—</strong> · <strong id="stimEval">—</strong></div>
           <div class="stim-reason" id="stimReason">Waiting for first message...</div>
+          <div class="recalled-list" id="transitionExplain"></div>
           <div class="recalled-list" id="recalledList"></div>
         </div>
       </div>
@@ -212,6 +213,31 @@
           <span>Decay λ (<span id="decayReadout">0.18</span>)</span>
           <input type="range" id="cfgDecay" min="0.05" max="0.60" step="0.02" value="0.18" />
         </label>
+        <div class="card-title" style="margin-top:6px;">Persona Studio Controls</div>
+        <label>
+          <span>Warmth (<span id="warmthReadout">0.78</span>)</span>
+          <input type="range" id="cfgWarmth" min="0" max="1" step="0.05" value="0.78" />
+        </label>
+        <label>
+          <span>Expressiveness (<span id="exprReadout">0.70</span>)</span>
+          <input type="range" id="cfgExpr" min="0" max="1" step="0.05" value="0.70" />
+        </label>
+        <label>
+          <span>Directness (<span id="directReadout">0.65</span>)</span>
+          <input type="range" id="cfgDirect" min="0" max="1" step="0.05" value="0.65" />
+        </label>
+        <label>
+          <span>Emoji Frequency (<span id="emojiFreqReadout">0.50</span>)</span>
+          <input type="range" id="cfgEmojiFreq" min="0" max="1" step="0.05" value="0.50" />
+        </label>
+        <label class="toggle-row" style="flex-direction:row;">
+          <input type="checkbox" id="cfgToneLock" />
+          <span>Tone Lock (Professional / 0 Emojis)</span>
+        </label>
+        <label class="toggle-row" style="flex-direction:row;">
+          <input type="checkbox" id="cfgMemoryEnabled" checked />
+          <span>Enable Long-Term Episodic Memory</span>
+        </label>
       </div>
       <div class="modal-footer">
         <button class="btn-secondary" id="clearSettingsBtn">Reset Defaults</button>
@@ -255,9 +281,10 @@
       </div>
       <div class="modal-body" id="analyticsBody">Loading analytics...</div>
       <div class="modal-footer">
-        <button class="btn-secondary" id="exportAllSftBtn">Download All SFT (.jsonl)</button>
-        <button class="btn-secondary" id="exportAllDpoBtn">Download All DPO (.jsonl)</button>
-        <button class="btn-primary" id="exportGoldenDpoBtn">Download Golden-Only DPO</button>
+        <button class="btn-secondary" id="runBenchmarkBtn">Run Benchmark Suite</button>
+        <button class="btn-secondary" id="exportAllSftBtn">All SFT</button>
+        <button class="btn-secondary" id="exportAllDpoBtn">All DPO</button>
+        <button class="btn-primary" id="exportGoldenDpoBtn">Golden DPO</button>
       </div>
     </div>
   </div>
@@ -271,6 +298,7 @@
       </div>
       <div class="modal-body memory-modal-list" id="memoriesList"></div>
       <div class="modal-footer">
+        <button class="btn-secondary" id="resetRelBtn">Reset Rapport</button>
         <button class="btn-secondary" id="refreshMemoriesBtn">Refresh</button>
         <button class="btn-primary" id="doneMemoriesBtn">Done</button>
       </div>

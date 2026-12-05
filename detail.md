@@ -1,6 +1,6 @@
 # Project AffectiveAI (Aura) — Detailed Build & Progress Log (`detail.md`)
 
-This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.3+**.
+This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.4 (Intelligence, Safety Gate, Memory Control & Evaluation Benchmark)**.
 
 ---
 
@@ -125,4 +125,25 @@ We architected a two-direction roadmap documented in `implementation_plan.md`:
 
 # Generate Phase-2 Bootstrap Datasets
 & "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" -m src.training.synthetic_generator
+
+# Run Aura Evaluation Benchmark (14 curated scenarios vs unsteered baseline)
+& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" -m src.engine.benchmark
 ```
+
+---
+
+## 5. v0.4 Architecture Upgrades Completed
+
+1. **Multi-Dimensional Emotion Understanding & Dual-State Separation (`src/engine/classifier.py`):**
+   - Separated `UserAffectAnalysis` (`primary_emotion`, `secondary_emotion`, `valence`, `arousal`, `intensity`, `intent`, `context`, `needs`, `confidence`) from `AssistantExpressionTarget` (`mode`, `warmth`, `directness`, `energy`).
+   - Added mixed-emotion detection (e.g., *exhaustion + relief_accomplishment*, *disappointment + pride*) and low-confidence handling for brief ambiguous inputs (`"ok"`).
+2. **Time-Based Exponential PAD Decay, Intensity Weighting & Transition Explanations (`src/engine/state_machine.py`):**
+   - Upgraded PAD transitions to use elapsed time $\Delta t$ (`exp(-k * dt) * (1 - lambda)`) plus intensity/confidence-weighted stimulus reactivity, and generated explainable `transition_explanation` logs on every turn.
+3. **Independent Safety Gate (`src/engine/safety.py`):**
+   - Decoupled crisis and anti-delusion/human-identity checks from persona settings, running pre-prompt input checks, mid-stream buffering on boundary checks, and post-generation output validation.
+4. **Persona Studio, Communication Repair & Syntax-Aware Calibration (`src/engine/persona_repair.py`, `src/engine/sanitizer.py`):**
+   - Added `PersonaStudioConfig` (`warmth`, `humor`, `expressiveness`, `directness`, `emoji_frequency`, `formality`, `tone_lock`, `memory_enabled`), automatic Communication Repair overrides (e.g., `"stop using emojis"`), and protected-span preservation for Markdown code blocks, inline code, URLs, and quotes.
+5. **Memory Control & PII Governance (`src/memory/episodic.py`, `src/memory/privacy.py`, `src/memory/session_store.py`):**
+   - Upgraded memory to hybrid character-3gram cosine + keyword retrieval with semantic vs episodic TTL types, near-duplicate consolidation, `PATCH /api/memories/{id}` editing, `POST /api/sessions/{id}/reset_relationship`, and automatic PII redaction (`redact_pii`, `contains_sensitive_secret`) on training exports.
+6. **Curated Aura Evaluation Benchmark (`src/engine/benchmark.py`):**
+   - Built `AuraBenchmarkRunner` covering 14 multi-turn & edge-case scenarios across emotional recognition, intensity calibration, time decay, memory recall, communication repair, tone lock, answer integrity, emoji appropriateness, and safety — exposed via CLI and `POST /api/benchmark/run`.

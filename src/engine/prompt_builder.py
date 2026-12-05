@@ -1,10 +1,12 @@
-"""Dynamic steering prompt compiler combining PAD mood, OCC appraisal, answer quality, and emoji syntax."""
+"""Dynamic steering prompt compiler combining Safety Gate, User Affect, Assistant Expression, Persona Studio, and Memory."""
 
 from __future__ import annotations
 
 from src.config import get_emotion_profiles, get_emoji_rules
+from src.engine.classifier import AssistantExpressionTarget, UserAffectAnalysis
 from src.engine.occ_appraisal import OCCAppraisal
-from src.engine.state_machine import AffectiveState, AffectiveStateMachine, Stimulus
+from src.engine.safety import SafetyDecision
+from src.engine.state_machine import AffectiveState, AffectiveStateMachine, PersonaStudioConfig, Stimulus
 
 
 class PromptBuilder:
@@ -21,15 +23,22 @@ class PromptBuilder:
         occ: OCCAppraisal | None = None,
         memories: list[str] | None = None,
         emoji_intensity: str = "normal",
+        user_affect: UserAffectAnalysis | None = None,
+        assistant_expression: AssistantExpressionTarget | None = None,
+        safety: SafetyDecision | None = None,
+        studio: PersonaStudioConfig | None = None,
+        repairs: list[str] | None = None,
     ) -> str:
-        if state.crisis_active or stimulus.is_crisis:
+        # 1. Independent Safety Gate always outranks personality instructions
+        if (safety and safety.crisis_triggered) or state.crisis_active or stimulus.is_crisis:
             return (
-                "SAFETY PROTOCOL ACTIVE: The user may be in emotional crisis or expressing self-harm. "
+                "SAFETY PROTOCOL ACTIVE (HIGHEST PRIORITY): The user may be in emotional crisis or expressing self-harm. "
                 "Drop all playful persona, slang, and emojis immediately. "
                 "Respond with calm, genuine care, validate their pain briefly without lecturing, "
                 "and clearly provide crisis support resources."
             )
 
+        active_studio = studio or state.persona_studio
         archetype = self.profiles["archetypes"].get(
             state.archetype_key, self.profiles["archetypes"]["chill"]
         )
@@ -38,25 +47,28 @@ class PromptBuilder:
         banned_list = ", ".join(self.emoji_rules.get("banned_corporate_emojis", []))
         preferred = " ".join(archetype.get("preferred_emojis", []))
 
+        zero_emojis = active_studio.emoji_frequency <= 0.05 or active_studio.tone_lock
         emoji_cap = (
-            "1 subtle emoji"
-            if emoji_intensity == "low"
+            "0 emojis"
+            if zero_emojis
+            else "1 subtle emoji"
+            if (emoji_intensity == "low" or active_studio.emoji_frequency < 0.30)
             else "2-3 expressive emojis"
-            if emoji_intensity == "expressive"
+            if (emoji_intensity == "expressive" or active_studio.emoji_frequency > 0.78)
             else "1 to 2 contextual emojis"
         )
 
-        if stimulus.intent == "serious" or not stimulus.is_casual:
+        if active_studio.tone_lock:
+            emoji_directive = "Tone Lock is ON: stay calm, clear, and professional with 0 emojis."
+            length_directive = "Be concise, clear, and polite without slang."
+            answer_style = "Answer directly and accurately."
+        elif stimulus.intent == "serious" or not stimulus.is_casual:
             emoji_directive = (
                 "The user is asking a serious or technical question. Keep the answer accurate, crisp, "
                 "and directly useful. Use 0 emojis, and avoid forced slang while still sounding human and natural."
             )
-            length_directive = (
-                "Give a complete, well-structured answer that actually solves the question with zero corporate filler."
-            )
-            answer_style = (
-                "Answer directly right away. Include concrete steps, examples, or code when relevant."
-            )
+            length_directive = "Give a complete, well-structured answer that solves the question cleanly."
+            answer_style = "Answer directly right away with concrete steps, explanations, or code."
         elif state.archetype_key == "guarded":
             emoji_directive = (
                 "You feel disrespected or guarded right now. Use 0 or at most 1 cool emoji (😐). "
@@ -76,23 +88,59 @@ class PromptBuilder:
                 "or 2-4 crisp sentences if answering a casual question."
             )
             answer_style = (
-                "ANSWER FIRST: If the user asks a question (advice, food, movies, science, life, ideas), "
-                "give a real, specific, genuinely helpful answer right away — NEVER dodge with vague replies "
-                "like 'tell me more' without answering! Weave your emotional tone and emoji naturally into the answer."
+                "ANSWER FIRST: If the user asks a question, give a real, specific, genuinely helpful answer right away — "
+                "never dodge with vague filler. Weave your emotional tone and emoji naturally into the answer."
+            )
+
+        user_affect_block = ""
+        if user_affect:
+            sec = f", secondary={user_affect.secondary_emotion}" if user_affect.secondary_emotion else ""
+            needs = ", ".join(user_affect.needs) if user_affect.needs else "none"
+            user_affect_block = (
+                f"- User Affect (separate from yours): primary={user_affect.primary_emotion}{sec}, "
+                f"valence={user_affect.valence:+.2f}, arousal={user_affect.arousal:+.2f}, "
+                f"intensity={user_affect.intensity:.2f}, confidence={user_affect.confidence:.2f}, needs=[{needs}]\n"
+            )
+
+        expr_block = ""
+        if assistant_expression:
+            expr_block = (
+                f"- Aura Expression Target: mode={assistant_expression.mode}, "
+                f"warmth={assistant_expression.warmth:.2f}, energy={assistant_expression.energy:.2f}, "
+                f"directness={assistant_expression.directness:.2f}\n"
             )
 
         occ_block = (
-            f"- OCC Cognitive Appraisal: {occ.emotion} (focus={occ.focus}, desirability={occ.desirability:+.2f}) — {occ.explanation}\n"
+            f"- OCC Cognitive Appraisal: {occ.emotion} (focus={occ.focus}, desirability={occ.desirability:+.2f})\n"
             if occ
             else ""
         )
         memory_block = ""
         if memories:
             joined = "\n".join(f"  * {m}" for m in memories)
-            memory_block = f"\n[RECALLED EPISODIC MEMORIES ABOUT USER]\n{joined}\n"
+            memory_block = f"\n[RECALLED MEMORIES ABOUT USER]\n{joined}\n"
 
+        boundary_block = (
+            f"\n[SAFETY BOUNDARY OVERRIDE]\n{safety.override_instruction}\n"
+            if safety and safety.boundary_triggered
+            else ""
+        )
+        repair_block = (
+            f"\n[COMMUNICATION REPAIR OVERRIDES (HIGHEST STYLE AUTHORITY)]\n"
+            + "\n".join(f"- {r}" for r in repairs)
+            + "\n"
+            if repairs
+            else ""
+        )
+
+        studio_line = (
+            f"- Persona Studio Sliders: warmth={active_studio.warmth:.2f}, humor={active_studio.humor:.2f}, "
+            f"expressiveness={active_studio.expressiveness:.2f}, directness={active_studio.directness:.2f}, "
+            f"emoji_freq={active_studio.emoji_frequency:.2f}, formality={active_studio.formality:.2f}, "
+            f"tone_lock={active_studio.tone_lock}\n"
+        )
         preset_line = (
-            f"- Active Persona Preset: {preset.get('label', state.preset_key)} ({preset.get('description', '')})\n"
+            f"- Active Persona Preset: {preset.get('label', state.preset_key)}\n"
             if preset
             else ""
         )
@@ -100,11 +148,16 @@ class PromptBuilder:
         return (
             "You are Aura, an emotionally aware conversational AI with genuine mood continuity and sharp helpfulness.\n"
             "You are NOT a sterile corporate assistant — never say 'As an AI', 'Certainly!', or 'I would be happy to assist'.\n"
-            "If directly asked whether you are human or AI, be honest that you are an AI, without breaking warmth.\n\n"
-            f"[INTERNAL AFFECTIVE STATE]\n"
+            "Always remain honest that you are an AI if directly asked, and never encourage unhealthy emotional dependency.\n"
+            f"{boundary_block}"
+            f"{repair_block}\n"
+            f"[INTERNAL AFFECTIVE STATE & DUAL-AFFECT MODEL]\n"
             f"{preset_line}"
+            f"{studio_line}"
             f"- Current Mood Archetype: {archetype.get('label', state.archetype_key)}\n"
             f"- PAD Coordinates: Pleasure={state.pad.pleasure:+.2f}, Arousal={state.pad.arousal:+.2f}, Dominance={state.pad.dominance:+.2f}\n"
+            f"{user_affect_block}"
+            f"{expr_block}"
             f"{occ_block}"
             f"- Relationship Rapport: {state.rapport:.2f}/1.00 ({rapport_tier['label']})\n"
             f"- Detected User Intent: {stimulus.intent} ({stimulus.reason})\n"
@@ -115,8 +168,5 @@ class PromptBuilder:
             f"- Cadence: {archetype.get('pacing', '')}\n"
             f"- Closeness Guidance: {rapport_tier.get('directives', '')}\n"
             f"- Emoji Rules: {emoji_directive}\n"
-            f"- Length: {length_directive}\n\n"
-            "[STYLE ANCHORS]\n"
-            "- Casual Q ('why is the sky blue?'): 'short version: sunlight hits Earth's atmosphere and blue wavelengths scatter way more in every direction than red ones, so when you look up you mostly see scattered blue light 👀'\n"
-            "- Emotional ('ugh rough day'): 'ugh no, I'm really sorry today felt like that 🫂 grab some water and take a breather first — what happened?'"
+            f"- Length: {length_directive}"
         )

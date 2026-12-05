@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.config import get_emotion_profiles
+from src.engine.benchmark import AuraBenchmarkRunner
 from src.engine.pipeline import AffectivePipeline
 from src.engine.sanitizer import OutputSanitizer
 from src.engine.state_machine import AffectiveState
@@ -45,6 +46,17 @@ class ChatRequest(BaseModel):
     decay: float | None = Field(default=None, ge=0.0, le=0.9)
     emoji_intensity: Literal["low", "normal", "expressive"] = "normal"
     double_text: bool = False
+    studio_override: dict[str, Any] | None = None
+
+
+class MemoryUpdateRequest(BaseModel):
+    summary: str = Field(..., min_length=1, max_length=400)
+    category: str | None = None
+
+
+class BenchmarkRequest(BaseModel):
+    provider: str = "demo"
+    model: str | None = None
 
 
 class CompareRequest(BaseModel):
@@ -87,7 +99,15 @@ class PluginSanitizeRequest(BaseModel):
 
 @router.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "affective-ai", "version": "0.3.0"}
+    return {"status": "ok", "service": "affective-ai", "version": "0.4.0"}
+
+
+@router.post("/benchmark/run")
+async def run_benchmark(req: BenchmarkRequest | None = None) -> dict[str, Any]:
+    runner = AuraBenchmarkRunner()
+    provider = req.provider if req else "demo"
+    model = req.model if req else None
+    return await runner.run(provider=provider, model=model)
 
 
 @router.get("/analytics")
@@ -165,6 +185,15 @@ async def delete_session(session_id: str) -> dict[str, bool]:
     return {"deleted": True}
 
 
+@router.post("/sessions/{session_id}/reset_relationship")
+async def reset_relationship(session_id: str) -> dict[str, Any]:
+    store = get_store()
+    session = store.reset_relationship(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return session
+
+
 @router.get("/sessions/{session_id}/export")
 async def export_training_data(
     session_id: str,
@@ -203,6 +232,15 @@ async def list_memories() -> dict[str, Any]:
     return {"memories": episodic.list_memories()}
 
 
+@router.patch("/memories/{memory_id}")
+async def update_memory(memory_id: int, body: MemoryUpdateRequest) -> dict[str, Any]:
+    episodic = get_episodic_store()
+    updated = episodic.update_memory(memory_id, summary=body.summary, category=body.category)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return {"updated": True, "memory_id": memory_id, "summary": body.summary}
+
+
 @router.delete("/memories/{memory_id}")
 async def delete_memory(memory_id: int) -> dict[str, bool]:
     episodic = get_episodic_store()
@@ -228,6 +266,7 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
             decay=req.decay,
             emoji_intensity=req.emoji_intensity,
             double_text=req.double_text,
+            studio_override=req.studio_override,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"LLM pipeline error: {exc}") from exc
@@ -240,10 +279,14 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
         "raw_reply": result.raw_reply,
         "state": result.state,
         "stimulus": result.stimulus,
+        "user_affect": result.user_affect,
+        "assistant_expression": result.assistant_expression,
+        "safety": result.safety,
         "occ": result.occ,
         "evaluation": result.evaluation,
         "recalled_memories": result.recalled_memories,
         "new_memories": result.new_memories,
+        "repairs": result.repairs,
         "system_prompt": result.system_prompt,
         "provider": result.provider,
         "model": result.model,
@@ -297,6 +340,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                 decay=req.decay,
                 emoji_intensity=req.emoji_intensity,
                 double_text=req.double_text,
+                studio_override=req.studio_override,
             ):
                 yield sse_chunk
         except Exception as exc:

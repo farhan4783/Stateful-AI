@@ -1,4 +1,4 @@
-"""Output sanitizer and natural texting / emoji cadence calibrator."""
+"""Syntax-aware output sanitizer and natural texting / emoji cadence calibrator."""
 
 from __future__ import annotations
 
@@ -6,9 +6,8 @@ import re
 from typing import Iterable
 
 from src.config import get_emoji_rules
-from src.engine.state_machine import AffectiveState, Stimulus
+from src.engine.state_machine import AffectiveState, PersonaStudioConfig, Stimulus
 
-# Broad Unicode emoji matcher covering standard pictographs, emoticons, symbols, and skin tones.
 EMOJI_REGEX = re.compile(
     "["
     "\U0001F300-\U0001F5FF"
@@ -25,9 +24,12 @@ EMOJI_REGEX = re.compile(
     flags=re.UNICODE,
 )
 
+# Protected spans: fenced code blocks, inline code, URLs, double-quoted spans
+PROTECTED_SPAN_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`|https?://\S+|\"[^\"\n]+\")")
+
 
 class OutputSanitizer:
-    """Enforces emoji budgets, removes corporate AI filler, and tunes texting cadence."""
+    """Syntax-aware output calibrator enforcing emoji rules, tone lock, and texting rhythm."""
 
     def __init__(self) -> None:
         self.rules = get_emoji_rules()
@@ -41,6 +43,7 @@ class OutputSanitizer:
         state: AffectiveState,
         stimulus: Stimulus,
         emoji_intensity: str = "normal",
+        studio: PersonaStudioConfig | None = None,
     ) -> str:
         if state.crisis_active or stimulus.is_crisis:
             return self.rules.get("crisis_helpline_message", "").strip()
@@ -49,18 +52,33 @@ class OutputSanitizer:
         if not cleaned:
             return cleaned
 
-        # 1. Strip robotic assistant lead-ins
-        cleaned = self._strip_robotic_phrases(cleaned)
+        active_studio = studio or state.persona_studio
 
-        # 2. Deduplicate consecutive identical emojis (e.g. 😂😂😂 -> 😂)
-        cleaned = re.sub(r"(" + EMOJI_REGEX.pattern + r")\1+", r"\1", cleaned)
+        # Protect code blocks, inline code, URLs, and quoted spans from any casing/punctuation mutation
+        placeholders: list[str] = []
 
-        # 3. Determine allowed emojis and cap
+        def _stash(match: re.Match[str]) -> str:
+            idx = len(placeholders)
+            placeholders.append(match.group(0))
+            return f"__AURA_SPAN_{idx}__"
+
+        masked = PROTECTED_SPAN_RE.sub(_stash, cleaned)
+
+        # 1. Strip chained robotic assistant lead-ins
+        masked = self._strip_robotic_phrases(masked)
+
+        # 2. Deduplicate consecutive identical emojis
+        masked = re.sub(r"(" + EMOJI_REGEX.pattern + r")\1+", r"\1", masked)
+
+        # 3. Determine allowed emojis and cap (respecting Tone Lock & Persona Studio emoji_frequency)
         is_serious = stimulus.intent == "serious" or not stimulus.is_casual
-        if is_serious:
-            max_emojis = int(self.density.get("max_emojis_serious", 0))
-            cleaned = self._enforce_emoji_rules(cleaned, max_emojis=max_emojis, banned=self.banned_corporate)
-            return cleaned.strip()
+        zero_emojis_requested = active_studio.emoji_frequency <= 0.05 or active_studio.tone_lock
+
+        if is_serious or zero_emojis_requested:
+            max_emojis = 0
+            masked = self._enforce_emoji_rules(masked, max_emojis=max_emojis, banned=self.banned_corporate)
+            masked = re.sub(r"[ \t]{2,}", " ", masked).strip()
+            return self._restore_spans(masked, placeholders)
 
         if state.archetype_key == "guarded":
             max_emojis = int(self.density.get("max_emojis_guarded", 1))
@@ -69,39 +87,53 @@ class OutputSanitizer:
                 .get("guarded", {})
                 .get("allow_only", ["😐", "😶"])
             )
-            cleaned = self._enforce_emoji_rules(
-                cleaned, max_emojis=max_emojis, banned=self.banned_corporate, allow_only=allowed_only
+            masked = self._enforce_emoji_rules(
+                masked, max_emojis=max_emojis, banned=self.banned_corporate, allow_only=allowed_only
             )
         else:
             base_max = int(self.density.get("max_emojis_casual", 2))
-            if emoji_intensity == "low":
+            if emoji_intensity == "low" or active_studio.emoji_frequency < 0.30:
                 max_emojis = 1
-            elif emoji_intensity == "expressive":
+            elif emoji_intensity == "expressive" or active_studio.emoji_frequency > 0.78:
                 max_emojis = max(3, base_max + 1)
             else:
                 max_emojis = base_max
+
             overrides = (
                 self.rules.get("archetype_emoji_overrides", {})
                 .get(state.archetype_key, {})
                 .get("allow", [])
             )
             effective_banned = self.banned_corporate - set(overrides)
-            cleaned = self._enforce_emoji_rules(cleaned, max_emojis=max_emojis, banned=effective_banned)
+            masked = self._enforce_emoji_rules(masked, max_emojis=max_emojis, banned=effective_banned)
 
-            # Ensure casual replies have at least 1 natural emoji if LLM omitted them completely
-            if not EMOJI_REGEX.search(cleaned) and state.archetype_key in {"chill", "hyped", "playful", "empathetic"}:
+            if (
+                not EMOJI_REGEX.search(masked)
+                and active_studio.emoji_frequency >= 0.25
+                and state.archetype_key in {"chill", "hyped", "playful", "empathetic"}
+            ):
                 fallback = self._pick_fallback_emoji(state.archetype_key)
                 if fallback:
-                    cleaned = self._append_reaction_emoji(cleaned, fallback)
+                    masked = self._append_reaction_emoji(masked, fallback)
 
-        # 4. Texting cadence modulation for casual low-arousal replies
-        if state.archetype_key in {"chill", "empathetic"} and state.pad.arousal < 0.15:
-            cleaned = self._soften_casual_casing(cleaned)
+        # 4. Syntax-aware casual casing (skip if formal/tone_lock)
+        if (
+            not active_studio.tone_lock
+            and active_studio.formality < 0.45
+            and state.archetype_key in {"chill", "empathetic"}
+            and state.pad.arousal < 0.15
+        ):
+            masked = self._soften_casual_casing(masked)
 
-        # Replace awkward trailing period right before an emoji: "no way. 💀" -> "no way 💀"
-        cleaned = re.sub(r"\.\s+(" + EMOJI_REGEX.pattern + r")", r" \1", cleaned)
-        cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
-        return cleaned
+        masked = re.sub(r"\.\s+(" + EMOJI_REGEX.pattern + r")", r" \1", masked)
+        masked = re.sub(r"\s{2,}", " ", masked).strip()
+        return self._restore_spans(masked, placeholders)
+
+    @staticmethod
+    def _restore_spans(text: str, placeholders: list[str]) -> str:
+        for idx, original in enumerate(placeholders):
+            text = text.replace(f"__AURA_SPAN_{idx}__", original)
+        return text
 
     @staticmethod
     def split_double_text(
@@ -116,10 +148,10 @@ class OutputSanitizer:
             or stimulus.intent == "serious"
             or not stimulus.is_casual
             or state.archetype_key == "guarded"
+            or "```" in text
         ):
             return [text]
 
-        # Split only when response has 2+ distinct sentences/exclamations and isn't tiny
         if len(text) < 38:
             return [text]
 
@@ -197,7 +229,6 @@ class OutputSanitizer:
 
     @staticmethod
     def _soften_casual_casing(text: str) -> str:
-        # Lowercase common conversational starters while preserving proper nouns & acronyms.
         if not text:
             return text
         casual_starters = {

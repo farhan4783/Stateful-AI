@@ -12,6 +12,7 @@ from typing import Any, Iterator
 
 from src.config import get_db_path
 from src.engine.state_machine import AffectiveState, AffectiveStateMachine
+from src.memory.privacy import contains_sensitive_secret, redact_pii
 
 
 def _utc_now() -> str:
@@ -225,6 +226,15 @@ class SessionStore:
                 )
         return points
 
+    def reset_relationship(self, session_id: str) -> dict[str, Any] | None:
+        """Reset rapport, mood trajectory state, and persona repair overrides back to baseline."""
+        session = self.get_session(session_id)
+        if not session:
+            return None
+        fresh = self.state_machine.initial_state()
+        self.update_state(session_id, fresh)
+        return self.get_session(session_id)
+
     def delete_session(self, session_id: str) -> bool:
         with self._connect() as conn:
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
@@ -239,7 +249,7 @@ class SessionStore:
         return [{"role": m["role"], "content": m["content"]} for m in recent]
 
     def export_training_jsonl(self, session_id: str) -> str:
-        """Export session turns as Phase-2 SFT training pairs (JSONL format)."""
+        """Export session turns as Phase-2 SFT training pairs (PII-redacted JSONL)."""
         session = self.get_session(session_id)
         if not session:
             return ""
@@ -251,103 +261,25 @@ class SessionStore:
             if curr["role"] == "user" and nxt["role"] == "assistant":
                 if nxt.get("feedback") == "rejected":
                     continue
+                if contains_sensitive_secret(curr["content"]) or contains_sensitive_secret(nxt["content"]):
+                    continue
                 record = {
                     "messages": [
-                        {"role": "user", "content": curr["content"]},
-                        {"role": "assistant", "content": nxt["content"]},
+                        {"role": "user", "content": redact_pii(curr["content"])},
+                        {"role": "assistant", "content": redact_pii(nxt["content"])},
                     ],
                     "affective_metadata": {
                         "state": nxt.get("state"),
                         "stimulus": nxt.get("stimulus"),
                         "feedback": nxt.get("feedback"),
+                        "dataset_eligible": True,
                     },
                 }
                 lines.append(json.dumps(record, ensure_ascii=False))
         return "\n".join(lines)
 
-    def export_all_jsonl(self, fmt: str = "sft", only_golden: bool = False) -> str:
-        """Export training pairs across all sessions in the platform."""
-        sessions = self.list_sessions()
-        all_lines: list[str] = []
-        for s in sessions:
-            sid = s["session_id"]
-            if only_golden:
-                session = self.get_session(sid)
-                if not session:
-                    continue
-                msgs = session["messages"]
-                for idx in range(len(msgs) - 1):
-                    curr, nxt = msgs[idx], msgs[idx + 1]
-                    if curr["role"] == "user" and nxt["role"] == "assistant" and nxt.get("feedback") == "golden":
-                        if fmt == "dpo":
-                            intent = (nxt.get("stimulus") or {}).get("intent", "casual")
-                            rec = {
-                                "prompt": curr["content"],
-                                "chosen": nxt["content"],
-                                "rejected": f"Certainly! As an AI language model, I understand your {intent} message. ✨🌟",
-                                "affective_metadata": {"state": nxt.get("state"), "feedback": "golden"},
-                            }
-                        else:
-                            rec = {
-                                "messages": [
-                                    {"role": "user", "content": curr["content"]},
-                                    {"role": "assistant", "content": nxt["content"]},
-                                ],
-                                "affective_metadata": {"state": nxt.get("state"), "feedback": "golden"},
-                            }
-                        all_lines.append(json.dumps(rec, ensure_ascii=False))
-            else:
-                chunk = self.export_dpo_jsonl(sid) if fmt == "dpo" else self.export_training_jsonl(sid)
-                if chunk:
-                    all_lines.extend(chunk.splitlines())
-        return "\n".join(all_lines)
-
-    def get_analytics(self) -> dict[str, Any]:
-        """Compute platform-wide affective telemetry and flywheel curation stats."""
-        with self._connect() as conn:
-            total_sessions = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-            rows = conn.execute(
-                "SELECT role, state_json, feedback FROM messages"
-            ).fetchall()
-
-        total_turns = 0
-        golden = 0
-        rejected = 0
-        archetype_counts: dict[str, int] = {}
-        p_sum = a_sum = d_sum = 0.0
-
-        for r in rows:
-            if r["role"] == "assistant":
-                total_turns += 1
-                if r["feedback"] == "golden":
-                    golden += 1
-                elif r["feedback"] == "rejected":
-                    rejected += 1
-                if r["state_json"]:
-                    st = json.loads(r["state_json"])
-                    arch = st.get("archetype", "chill")
-                    archetype_counts[arch] = archetype_counts.get(arch, 0) + 1
-                    pad = st.get("pad", {})
-                    p_sum += float(pad.get("pleasure", 0.0))
-                    a_sum += float(pad.get("arousal", 0.0))
-                    d_sum += float(pad.get("dominance", 0.0))
-
-        denom = max(total_turns, 1)
-        return {
-            "total_sessions": total_sessions,
-            "total_assistant_turns": total_turns,
-            "golden_turns": golden,
-            "rejected_turns": rejected,
-            "archetype_distribution": archetype_counts,
-            "average_pad": {
-                "pleasure": round(p_sum / denom, 3),
-                "arousal": round(a_sum / denom, 3),
-                "dominance": round(d_sum / denom, 3),
-            },
-        }
-
     def export_dpo_jsonl(self, session_id: str) -> str:
-        """Export Phase-2 DPO preference pairs (prompt, chosen, rejected)."""
+        """Export Phase-2 DPO preference pairs (prompt, chosen, rejected) with PII redaction."""
         session = self.get_session(session_id)
         if not session:
             return ""
@@ -358,6 +290,8 @@ class SessionStore:
             nxt = msgs[idx + 1]
             if curr["role"] == "user" and nxt["role"] == "assistant":
                 if nxt.get("feedback") == "rejected":
+                    continue
+                if contains_sensitive_secret(curr["content"]) or contains_sensitive_secret(nxt["content"]):
                     continue
                 intent = (nxt.get("stimulus") or {}).get("intent", "casual")
                 robotic_rejected = (
@@ -365,19 +299,20 @@ class SessionStore:
                     "I would be happy to assist you further with anything you need! ✨🌟"
                 )
                 record = {
-                    "prompt": curr["content"],
-                    "chosen": nxt["content"],
+                    "prompt": redact_pii(curr["content"]),
+                    "chosen": redact_pii(nxt["content"]),
                     "rejected": robotic_rejected,
                     "affective_metadata": {
                         "state": nxt.get("state"),
                         "feedback": nxt.get("feedback") or "auto_sanitized",
+                        "dataset_eligible": True,
                     },
                 }
                 lines.append(json.dumps(record, ensure_ascii=False))
         return "\n".join(lines)
 
     def export_all_jsonl(self, fmt: str = "sft", only_golden: bool = False) -> str:
-        """Export training pairs across all sessions in the platform."""
+        """Export PII-redacted training pairs across all sessions in the platform."""
         sessions = self.list_sessions()
         all_lines: list[str] = []
         for s in sessions:
@@ -390,21 +325,23 @@ class SessionStore:
                 for idx in range(len(msgs) - 1):
                     curr, nxt = msgs[idx], msgs[idx + 1]
                     if curr["role"] == "user" and nxt["role"] == "assistant" and nxt.get("feedback") == "golden":
+                        if contains_sensitive_secret(curr["content"]) or contains_sensitive_secret(nxt["content"]):
+                            continue
                         if fmt == "dpo":
                             intent = (nxt.get("stimulus") or {}).get("intent", "casual")
                             rec = {
-                                "prompt": curr["content"],
-                                "chosen": nxt["content"],
+                                "prompt": redact_pii(curr["content"]),
+                                "chosen": redact_pii(nxt["content"]),
                                 "rejected": f"Certainly! As an AI language model, I understand your {intent} message. ✨🌟",
-                                "affective_metadata": {"state": nxt.get("state"), "feedback": "golden"},
+                                "affective_metadata": {"state": nxt.get("state"), "feedback": "golden", "dataset_eligible": True},
                             }
                         else:
                             rec = {
                                 "messages": [
-                                    {"role": "user", "content": curr["content"]},
-                                    {"role": "assistant", "content": nxt["content"]},
+                                    {"role": "user", "content": redact_pii(curr["content"])},
+                                    {"role": "assistant", "content": redact_pii(nxt["content"])},
                                 ],
-                                "affective_metadata": {"state": nxt.get("state"), "feedback": "golden"},
+                                "affective_metadata": {"state": nxt.get("state"), "feedback": "golden", "dataset_eligible": True},
                             }
                         all_lines.append(json.dumps(rec, ensure_ascii=False))
             else:

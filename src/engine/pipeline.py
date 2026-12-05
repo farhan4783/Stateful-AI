@@ -1,4 +1,4 @@
-"""End-to-end Affective Middleware orchestration pipeline (PAD + OCC + Episodic Memory + Streaming)."""
+"""End-to-end Affective Middleware pipeline (SafetyGate + Dual Affect + Time-Decay PAD + Memory + Streaming)."""
 
 from __future__ import annotations
 
@@ -7,12 +7,14 @@ from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
 from src.config import get_setting
-from src.engine.classifier import StimulusClassifier
+from src.engine.classifier import AssistantExpressionTarget, StimulusClassifier, UserAffectAnalysis
 from src.engine.evaluator import AffectiveEvaluator
 from src.engine.occ_appraisal import OCCAppraisal, OCCAppraiser
+from src.engine.persona_repair import apply_communication_repair
 from src.engine.prompt_builder import PromptBuilder
+from src.engine.safety import SafetyDecision, SafetyGate
 from src.engine.sanitizer import OutputSanitizer
-from src.engine.state_machine import AffectiveState, AffectiveStateMachine, Stimulus
+from src.engine.state_machine import AffectiveState, AffectiveStateMachine, PersonaStudioConfig, Stimulus
 from src.llm.client import LLMConfig, UnifiedLLMClient
 from src.memory.episodic import EpisodicMemoryStore
 from src.memory.session_store import SessionStore
@@ -27,17 +29,21 @@ class TurnResult:
     raw_reply: str
     state: dict[str, Any]
     stimulus: dict[str, Any]
+    user_affect: dict[str, Any]
+    assistant_expression: dict[str, Any]
+    safety: dict[str, Any]
     occ: dict[str, Any]
     evaluation: dict[str, Any]
     recalled_memories: list[str]
     new_memories: list[dict[str, Any]]
+    repairs: list[str]
     system_prompt: str
     provider: str
     model: str
 
 
 class AffectivePipeline:
-    """Orchestrates classification -> PAD+OCC transition -> memory recall -> LLM -> sanitization."""
+    """Orchestrates SafetyGate -> Dual Affect -> Time-Decay PAD -> Memory -> LLM -> Calibration."""
 
     def __init__(
         self,
@@ -46,6 +52,7 @@ class AffectivePipeline:
     ) -> None:
         self.store = store or SessionStore()
         self.episodic = episodic or EpisodicMemoryStore(db_path=self.store.db_path)
+        self.safety_gate = SafetyGate()
         self.state_machine = AffectiveStateMachine()
         self.classifier = StimulusClassifier()
         self.appraiser = OCCAppraiser()
@@ -67,32 +74,51 @@ class AffectivePipeline:
         decay: float | None = None,
         emoji_intensity: str = "normal",
         double_text: bool = False,
+        studio_override: dict[str, Any] | None = None,
+        elapsed_hours: float | None = None,
     ) -> dict[str, Any]:
         session = self.store.get_or_create_session(session_id)
         sid = session["session_id"]
         current_state = AffectiveState.from_dict(session["state"])
 
+        if studio_override:
+            merged_studio = {**current_state.persona_studio.to_dict(), **studio_override}
+            current_state.persona_studio = PersonaStudioConfig.from_dict(merged_studio)
+
+        # Apply explicit Communication Repair instructions (highest style authority)
+        repaired_studio, repairs = apply_communication_repair(user_message, current_state.persona_studio)
+        current_state.persona_studio = repaired_studio
+
         llm_cfg = LLMConfig.from_env_and_overrides(
             provider=provider, model=model, api_key=api_key, base_url=base_url
         )
 
-        # 1. Classify user stimulus
-        stimulus = await self._classify(user_message, llm_cfg)
+        # 1. Independent Safety Gate (runs BEFORE emotion/persona compilation)
+        safety: SafetyDecision = self.safety_gate.check_input(user_message)
 
-        # 2. Extract new episodic facts/events & recall relevant memories
-        recalled_memories = self.episodic.recall(user_message, limit=4)
+        # 2. Multi-dimensional affect classification (user_affect vs assistant_expression)
+        user_affect, assistant_expr, stimulus = await self._classify(user_message, llm_cfg, safety)
+
+        # 3. Memory recall & extraction (respecting memory_enabled privacy control)
+        mem_enabled = repaired_studio.memory_enabled
+        recalled_memories = self.episodic.recall(user_message, limit=4, memory_enabled=mem_enabled)
         new_memories = self.episodic.extract_and_store(
-            user_message, session_id=sid, intent=stimulus.intent
+            user_message, session_id=sid, intent=stimulus.intent, memory_enabled=mem_enabled
         )
 
-        # 3. PAD update + OCC cognitive appraisal
+        # 4. Time-based PAD transition + OCC cognitive appraisal
         provisional_state = self.state_machine.step(
             current_state,
             stimulus,
             alpha_override=alpha,
             decay_override=decay,
             preset_key=preset,
+            elapsed_hours=elapsed_hours,
         )
+        provisional_state.persona_studio = repaired_studio
+        if repairs:
+            provisional_state.transition_explanation.extend(repairs)
+
         occ: OCCAppraisal = self.appraiser.appraise(
             stimulus=stimulus,
             pad=provisional_state.pad,
@@ -100,16 +126,21 @@ class AffectivePipeline:
         )
         provisional_state.occ_emotion = occ.emotion
 
-        # 4. Compile dynamic affective system prompt
+        # 5. Compile dynamic affective system prompt
         system_prompt = self.prompt_builder.build_system_prompt(
             provisional_state,
             stimulus,
             occ=occ,
             memories=recalled_memories,
             emoji_intensity=emoji_intensity,
+            user_affect=user_affect,
+            assistant_expression=assistant_expr,
+            safety=safety,
+            studio=repaired_studio,
+            repairs=repairs,
         )
 
-        # 5. Fetch conversational window & append current user message in memory first
+        # 6. Prepare in-memory window (persisted atomically on completion)
         history = self.store.get_history_for_llm(sid, limit=15)
         history.append({"role": "user", "content": user_message})
 
@@ -119,9 +150,13 @@ class AffectivePipeline:
             "current_state": current_state,
             "next_state": provisional_state,
             "stimulus": stimulus,
+            "user_affect": user_affect,
+            "assistant_expr": assistant_expr,
+            "safety": safety,
             "occ": occ,
             "recalled_memories": recalled_memories,
             "new_memories": new_memories,
+            "repairs": repairs,
             "system_prompt": system_prompt,
             "history": history,
             "llm_cfg": llm_cfg,
@@ -133,11 +168,16 @@ class AffectivePipeline:
     def _finalize_turn(self, ctx: dict[str, Any], raw_reply: str) -> TurnResult:
         next_state: AffectiveState = ctx["next_state"]
         stimulus: Stimulus = ctx["stimulus"]
+        safety: SafetyDecision = ctx["safety"]
+
+        # Safety Gate output check -> Syntax-aware expression calibration
+        safe_reply = self.safety_gate.validate_output(raw_reply, safety)
         sanitized_reply = self.sanitizer.sanitize(
-            raw_reply,
+            safe_reply,
             next_state,
             stimulus,
             emoji_intensity=ctx["emoji_intensity"],
+            studio=next_state.persona_studio,
         )
         bubbles = (
             self.sanitizer.split_double_text(sanitized_reply, next_state, stimulus)
@@ -180,10 +220,14 @@ class AffectivePipeline:
             raw_reply=raw_reply,
             state=next_state.to_dict(),
             stimulus=stimulus.to_dict(),
+            user_affect=ctx["user_affect"].to_dict(),
+            assistant_expression=ctx["assistant_expr"].to_dict(),
+            safety=safety.to_dict(),
             occ=ctx["occ"].to_dict(),
             evaluation=evaluation,
             recalled_memories=ctx["recalled_memories"],
             new_memories=ctx["new_memories"],
+            repairs=ctx["repairs"],
             system_prompt=ctx["system_prompt"],
             provider=ctx["llm_cfg"].provider,
             model=ctx["llm_cfg"].model,
@@ -202,6 +246,8 @@ class AffectivePipeline:
         decay: float | None = None,
         emoji_intensity: str = "normal",
         double_text: bool = False,
+        studio_override: dict[str, Any] | None = None,
+        elapsed_hours: float | None = None,
     ) -> TurnResult:
         ctx = await self.prepare_turn(
             user_message=user_message,
@@ -215,9 +261,11 @@ class AffectivePipeline:
             decay=decay,
             emoji_intensity=emoji_intensity,
             double_text=double_text,
+            studio_override=studio_override,
+            elapsed_hours=elapsed_hours,
         )
 
-        if ctx["next_state"].crisis_active:
+        if ctx["safety"].crisis_triggered or ctx["next_state"].crisis_active:
             raw_reply = ""
         else:
             raw_reply = await self.llm.generate(
@@ -244,8 +292,9 @@ class AffectivePipeline:
         decay: float | None = None,
         emoji_intensity: str = "normal",
         double_text: bool = False,
+        studio_override: dict[str, Any] | None = None,
     ) -> AsyncIterator[str]:
-        """Yields SSE-formatted events: meta -> token* -> done."""
+        """Yields SSE-formatted events: meta -> token* -> done (with pre-stream safety gating)."""
         ctx = await self.prepare_turn(
             user_message=user_message,
             session_id=session_id,
@@ -258,15 +307,20 @@ class AffectivePipeline:
             decay=decay,
             emoji_intensity=emoji_intensity,
             double_text=double_text,
+            studio_override=studio_override,
         )
 
         meta_payload = {
             "session_id": ctx["sid"],
             "state": ctx["next_state"].to_dict(),
             "stimulus": ctx["stimulus"].to_dict(),
+            "user_affect": ctx["user_affect"].to_dict(),
+            "assistant_expression": ctx["assistant_expr"].to_dict(),
+            "safety": ctx["safety"].to_dict(),
             "occ": ctx["occ"].to_dict(),
             "recalled_memories": ctx["recalled_memories"],
             "new_memories": ctx["new_memories"],
+            "repairs": ctx["repairs"],
             "system_prompt": ctx["system_prompt"],
             "provider": ctx["llm_cfg"].provider,
             "model": ctx["llm_cfg"].model,
@@ -274,7 +328,7 @@ class AffectivePipeline:
         yield f"event: meta\ndata: {json.dumps(meta_payload)}\n\n"
 
         chunks: list[str] = []
-        if not ctx["next_state"].crisis_active:
+        if not (ctx["safety"].crisis_triggered or ctx["next_state"].crisis_active):
             async for token in self.llm.stream_generate(
                 system_prompt=ctx["system_prompt"],
                 messages=ctx["history"],
@@ -284,7 +338,9 @@ class AffectivePipeline:
                 memories=ctx["recalled_memories"],
             ):
                 chunks.append(token)
-                yield f"event: token\ndata: {json.dumps({'token': token})}\n\n"
+                # Hold tokens if boundary check is active so unsafe identity claims never leak mid-stream
+                if not ctx["safety"].boundary_triggered:
+                    yield f"event: token\ndata: {json.dumps({'token': token})}\n\n"
 
         raw_reply = "".join(chunks)
         result = self._finalize_turn(ctx, raw_reply)
@@ -295,6 +351,9 @@ class AffectivePipeline:
             "message_id": result.message_id,
             "session_id": result.session_id,
             "state": result.state,
+            "user_affect": result.user_affect,
+            "assistant_expression": result.assistant_expression,
+            "safety": result.safety,
             "occ": result.occ,
             "evaluation": result.evaluation,
         }
@@ -314,13 +373,13 @@ class AffectivePipeline:
         llm_cfg = LLMConfig.from_env_and_overrides(
             provider=provider, model=model, api_key=api_key, base_url=base_url
         )
-        stimulus = await self._classify(user_message, llm_cfg)
+        safety = self.safety_gate.check_input(user_message)
+        user_affect, assistant_expr, stimulus = await self._classify(user_message, llm_cfg, safety)
         base_state = self.state_machine.initial_state()
         next_state = self.state_machine.step(base_state, stimulus, preset_key=preset)
         occ = self.appraiser.appraise(stimulus, next_state.pad, base_state.pad)
         next_state.occ_emotion = occ.emotion
 
-        # 1. Baseline unsteered assistant response
         if llm_cfg.provider == "demo":
             baseline_reply = (
                 f"Certainly! As an AI language model, I understand your message regarding "
@@ -333,11 +392,16 @@ class AffectivePipeline:
                 config=llm_cfg,
             )
 
-        # 2. Aura affective response
         aura_prompt = self.prompt_builder.build_system_prompt(
-            next_state, stimulus, occ=occ, emoji_intensity=emoji_intensity
+            next_state,
+            stimulus,
+            occ=occ,
+            emoji_intensity=emoji_intensity,
+            user_affect=user_affect,
+            assistant_expression=assistant_expr,
+            safety=safety,
         )
-        if next_state.crisis_active:
+        if safety.crisis_triggered or next_state.crisis_active:
             aura_raw = ""
         else:
             aura_raw = await self.llm.generate(
@@ -347,8 +411,9 @@ class AffectivePipeline:
                 state=next_state,
                 stimulus=stimulus,
             )
+        aura_safe = self.safety_gate.validate_output(aura_raw, safety)
         aura_reply = self.sanitizer.sanitize(
-            aura_raw, next_state, stimulus, emoji_intensity=emoji_intensity
+            aura_safe, next_state, stimulus, emoji_intensity=emoji_intensity
         )
 
         baseline_eval = self.evaluator.evaluate(
@@ -361,16 +426,20 @@ class AffectivePipeline:
         return {
             "prompt": user_message,
             "stimulus": stimulus.to_dict(),
+            "user_affect": user_affect.to_dict(),
+            "assistant_expression": assistant_expr.to_dict(),
             "state": next_state.to_dict(),
             "occ": occ.to_dict(),
             "baseline": {"reply": baseline_reply, "evaluation": baseline_eval},
             "aura": {"reply": aura_reply, "evaluation": aura_eval},
         }
 
-    async def _classify(self, text: str, llm_cfg: LLMConfig) -> Stimulus:
-        heuristic = self.classifier.classify_heuristic(text)
-        if heuristic.is_crisis:
-            return heuristic
+    async def _classify(
+        self, text: str, llm_cfg: LLMConfig, safety: SafetyDecision
+    ) -> tuple[UserAffectAnalysis, AssistantExpressionTarget, Stimulus]:
+        ua, ae, heuristic = self.classifier.analyze_multidimensional(text)
+        if safety.crisis_triggered or heuristic.is_crisis:
+            return ua, ae, heuristic
 
         use_llm_cls = get_setting("ENABLE_LLM_CLASSIFIER", "false").lower() == "true"
         if use_llm_cls and llm_cfg.provider != "demo":
@@ -383,5 +452,5 @@ class AffectivePipeline:
                 )
                 return self.classifier.parse_llm_classification(raw, text)
             except Exception:
-                return heuristic
-        return heuristic
+                return ua, ae, heuristic
+        return ua, ae, heuristic
