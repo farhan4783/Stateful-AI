@@ -103,6 +103,34 @@ class OutputSanitizer:
         cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
         return cleaned
 
+    @staticmethod
+    def split_double_text(
+        text: str,
+        state: AffectiveState,
+        stimulus: Stimulus,
+    ) -> list[str]:
+        """Split casual high-arousal or multi-clause replies into human-like text bubbles."""
+        if (
+            state.crisis_active
+            or stimulus.is_crisis
+            or stimulus.intent == "serious"
+            or not stimulus.is_casual
+            or state.archetype_key == "guarded"
+        ):
+            return [text]
+
+        # Split only when response has 2+ distinct sentences/exclamations and isn't tiny
+        if len(text) < 38:
+            return [text]
+
+        parts = re.split(r"(?<=[!?])\s+(?=[A-Za-z0-9])", text.strip())
+        parts = [p.strip() for p in parts if p.strip()]
+        if len(parts) <= 1:
+            return [text]
+        if len(parts) > 3:
+            return [parts[0], " ".join(parts[1:])]
+        return parts
+
     def _strip_robotic_phrases(self, text: str) -> str:
         result = text
         changed = True

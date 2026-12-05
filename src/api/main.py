@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from src.api.openai_compat import v1_router
 from src.api.routes import router as affective_router
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
@@ -16,8 +17,8 @@ FRONTEND_DIR = ROOT_DIR / "frontend"
 
 app = FastAPI(
     title="Project AffectiveAI",
-    description="Stateful Emotional & Expressive Conversational Middleware (PAD Engine)",
-    version="0.1.0",
+    description="Stateful Emotional & Expressive Conversational Middleware (PAD + OCC Engine)",
+    version="0.3.0",
 )
 
 app.add_middleware(
@@ -29,6 +30,7 @@ app.add_middleware(
 )
 
 app.include_router(affective_router)
+app.include_router(v1_router)
 
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")

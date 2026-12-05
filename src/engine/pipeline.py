@@ -8,6 +8,7 @@ from typing import Any, AsyncIterator
 
 from src.config import get_setting
 from src.engine.classifier import StimulusClassifier
+from src.engine.evaluator import AffectiveEvaluator
 from src.engine.occ_appraisal import OCCAppraisal, OCCAppraiser
 from src.engine.prompt_builder import PromptBuilder
 from src.engine.sanitizer import OutputSanitizer
@@ -22,10 +23,12 @@ class TurnResult:
     session_id: str
     message_id: int
     reply: str
+    bubbles: list[str]
     raw_reply: str
     state: dict[str, Any]
     stimulus: dict[str, Any]
     occ: dict[str, Any]
+    evaluation: dict[str, Any]
     recalled_memories: list[str]
     new_memories: list[dict[str, Any]]
     system_prompt: str
@@ -48,6 +51,7 @@ class AffectivePipeline:
         self.appraiser = OCCAppraiser()
         self.prompt_builder = PromptBuilder()
         self.sanitizer = OutputSanitizer()
+        self.evaluator = AffectiveEvaluator()
         self.llm = UnifiedLLMClient()
 
     async def prepare_turn(
@@ -62,6 +66,7 @@ class AffectivePipeline:
         alpha: float | None = None,
         decay: float | None = None,
         emoji_intensity: str = "normal",
+        double_text: bool = False,
     ) -> dict[str, Any]:
         session = self.store.get_or_create_session(session_id)
         sid = session["session_id"]
@@ -127,6 +132,7 @@ class AffectivePipeline:
             "llm_cfg": llm_cfg,
             "user_message": user_message,
             "emoji_intensity": emoji_intensity,
+            "double_text": double_text,
         }
 
     def _finalize_turn(self, ctx: dict[str, Any], raw_reply: str) -> TurnResult:
@@ -138,6 +144,17 @@ class AffectivePipeline:
             stimulus,
             emoji_intensity=ctx["emoji_intensity"],
         )
+        bubbles = (
+            self.sanitizer.split_double_text(sanitized_reply, next_state, stimulus)
+            if ctx.get("double_text", False)
+            else [sanitized_reply]
+        )
+        evaluation = self.evaluator.evaluate(
+            sanitized_reply,
+            next_state,
+            stimulus,
+            emoji_intensity=ctx["emoji_intensity"],
+        ).to_dict()
 
         new_title = None
         if ctx["current_state"].turn_count == 0 and ctx["session"]["title"] == "New Chat":
@@ -158,10 +175,12 @@ class AffectivePipeline:
             session_id=ctx["sid"],
             message_id=msg_id,
             reply=sanitized_reply,
+            bubbles=bubbles,
             raw_reply=raw_reply,
             state=next_state.to_dict(),
             stimulus=stimulus.to_dict(),
             occ=ctx["occ"].to_dict(),
+            evaluation=evaluation,
             recalled_memories=ctx["recalled_memories"],
             new_memories=ctx["new_memories"],
             system_prompt=ctx["system_prompt"],
@@ -181,6 +200,7 @@ class AffectivePipeline:
         alpha: float | None = None,
         decay: float | None = None,
         emoji_intensity: str = "normal",
+        double_text: bool = False,
     ) -> TurnResult:
         ctx = await self.prepare_turn(
             user_message=user_message,
@@ -193,6 +213,7 @@ class AffectivePipeline:
             alpha=alpha,
             decay=decay,
             emoji_intensity=emoji_intensity,
+            double_text=double_text,
         )
 
         if ctx["next_state"].crisis_active:
@@ -221,6 +242,7 @@ class AffectivePipeline:
         alpha: float | None = None,
         decay: float | None = None,
         emoji_intensity: str = "normal",
+        double_text: bool = False,
     ) -> AsyncIterator[str]:
         """Yields SSE-formatted events: meta -> token* -> done."""
         ctx = await self.prepare_turn(
@@ -234,6 +256,7 @@ class AffectivePipeline:
             alpha=alpha,
             decay=decay,
             emoji_intensity=emoji_intensity,
+            double_text=double_text,
         )
 
         meta_payload = {
@@ -266,13 +289,82 @@ class AffectivePipeline:
         result = self._finalize_turn(ctx, raw_reply)
         done_payload = {
             "reply": result.reply,
+            "bubbles": result.bubbles,
             "raw_reply": result.raw_reply,
             "message_id": result.message_id,
             "session_id": result.session_id,
             "state": result.state,
             "occ": result.occ,
+            "evaluation": result.evaluation,
         }
         yield f"event: done\ndata: {json.dumps(done_payload)}\n\n"
+
+    async def compare_turn(
+        self,
+        user_message: str,
+        provider: str | None = None,
+        model: str | None = None,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        preset: str = "balanced",
+        emoji_intensity: str = "normal",
+    ) -> dict[str, Any]:
+        """A/B comparison: Standard unsteered robotic assistant vs Aura PAD-steered response."""
+        llm_cfg = LLMConfig.from_env_and_overrides(
+            provider=provider, model=model, api_key=api_key, base_url=base_url
+        )
+        stimulus = await self._classify(user_message, llm_cfg)
+        base_state = self.state_machine.initial_state()
+        next_state = self.state_machine.step(base_state, stimulus, preset_key=preset)
+        occ = self.appraiser.appraise(stimulus, next_state.pad, base_state.pad)
+        next_state.occ_emotion = occ.emotion
+
+        # 1. Baseline unsteered assistant response
+        if llm_cfg.provider == "demo":
+            baseline_reply = (
+                f"Certainly! As an AI language model, I understand your message regarding "
+                f"'{user_message[:48]}'. I would be happy to assist you with this! ✨🌟"
+            )
+        else:
+            baseline_reply = await self.llm.generate(
+                system_prompt="You are a polite, helpful corporate AI assistant. Use helpful emojis.",
+                messages=[{"role": "user", "content": user_message}],
+                config=llm_cfg,
+            )
+
+        # 2. Aura affective response
+        aura_prompt = self.prompt_builder.build_system_prompt(
+            next_state, stimulus, occ=occ, emoji_intensity=emoji_intensity
+        )
+        if next_state.crisis_active:
+            aura_raw = ""
+        else:
+            aura_raw = await self.llm.generate(
+                system_prompt=aura_prompt,
+                messages=[{"role": "user", "content": user_message}],
+                config=llm_cfg,
+                state=next_state,
+                stimulus=stimulus,
+            )
+        aura_reply = self.sanitizer.sanitize(
+            aura_raw, next_state, stimulus, emoji_intensity=emoji_intensity
+        )
+
+        baseline_eval = self.evaluator.evaluate(
+            baseline_reply, next_state, stimulus, emoji_intensity=emoji_intensity
+        ).to_dict()
+        aura_eval = self.evaluator.evaluate(
+            aura_reply, next_state, stimulus, emoji_intensity=emoji_intensity
+        ).to_dict()
+
+        return {
+            "prompt": user_message,
+            "stimulus": stimulus.to_dict(),
+            "state": next_state.to_dict(),
+            "occ": occ.to_dict(),
+            "baseline": {"reply": baseline_reply, "evaluation": baseline_eval},
+            "aura": {"reply": aura_reply, "evaluation": aura_eval},
+        }
 
     async def _classify(self, text: str, llm_cfg: LLMConfig) -> Stimulus:
         heuristic = self.classifier.classify_heuristic(text)

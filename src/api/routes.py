@@ -44,6 +44,23 @@ class ChatRequest(BaseModel):
     alpha: float | None = Field(default=None, ge=0.05, le=1.0)
     decay: float | None = Field(default=None, ge=0.0, le=0.9)
     emoji_intensity: Literal["low", "normal", "expressive"] = "normal"
+    double_text: bool = False
+
+
+class CompareRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=4000)
+    provider: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+    base_url: str | None = None
+    preset: str = "balanced"
+    emoji_intensity: Literal["low", "normal", "expressive"] = "normal"
+
+
+class EvaluateRequest(BaseModel):
+    user_message: str = Field(..., min_length=1)
+    response_text: str = Field(..., min_length=1)
+    emoji_intensity: Literal["low", "normal", "expressive"] = "normal"
 
 
 class CreateSessionRequest(BaseModel):
@@ -70,7 +87,32 @@ class PluginSanitizeRequest(BaseModel):
 
 @router.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "affective-ai", "version": "0.2.0"}
+    return {"status": "ok", "service": "affective-ai", "version": "0.3.0"}
+
+
+@router.get("/analytics")
+async def analytics() -> dict[str, Any]:
+    store = get_store()
+    episodic = get_episodic_store()
+    stats = store.get_analytics()
+    stats["total_episodic_memories"] = len(episodic.list_memories(limit=500))
+    return stats
+
+
+@router.get("/export/all")
+async def export_all_training_data(
+    format: Literal["sft", "dpo"] = Query(default="sft"),
+    only_golden: bool = Query(default=False),
+) -> Response:
+    store = get_store()
+    jsonl = store.export_all_jsonl(fmt=format, only_golden=only_golden)
+    return Response(
+        content=jsonl,
+        media_type="application/x-ndjson",
+        headers={
+            "Content-Disposition": f'attachment; filename="affective_all_{format}.jsonl"'
+        },
+    )
 
 
 @router.get("/presets")
@@ -185,6 +227,7 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
             alpha=req.alpha,
             decay=req.decay,
             emoji_intensity=req.emoji_intensity,
+            double_text=req.double_text,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"LLM pipeline error: {exc}") from exc
@@ -193,16 +236,44 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
         "session_id": result.session_id,
         "message_id": result.message_id,
         "reply": result.reply,
+        "bubbles": result.bubbles,
         "raw_reply": result.raw_reply,
         "state": result.state,
         "stimulus": result.stimulus,
         "occ": result.occ,
+        "evaluation": result.evaluation,
         "recalled_memories": result.recalled_memories,
         "new_memories": result.new_memories,
         "system_prompt": result.system_prompt,
         "provider": result.provider,
         "model": result.model,
     }
+
+
+@router.post("/compare")
+async def compare(req: CompareRequest) -> dict[str, Any]:
+    """Compare unsteered corporate assistant vs Aura PAD-steered response."""
+    pipeline = get_pipeline()
+    return await pipeline.compare_turn(
+        user_message=req.message,
+        provider=req.provider,
+        model=req.model,
+        api_key=req.api_key,
+        base_url=req.base_url,
+        preset=req.preset,
+        emoji_intensity=req.emoji_intensity,
+    )
+
+
+@router.post("/evaluate")
+async def evaluate_response(req: EvaluateRequest) -> dict[str, Any]:
+    pipeline = get_pipeline()
+    stim = pipeline.classifier.classify_heuristic(req.user_message)
+    state = pipeline.state_machine.step(pipeline.state_machine.initial_state(), stim)
+    report = pipeline.evaluator.evaluate(
+        req.response_text, state, stim, emoji_intensity=req.emoji_intensity
+    )
+    return {"stimulus": stim.to_dict(), "state": state.to_dict(), "evaluation": report.to_dict()}
 
 
 @router.post("/chat/stream")
@@ -222,6 +293,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                 alpha=req.alpha,
                 decay=req.decay,
                 emoji_intensity=req.emoji_intensity,
+                double_text=req.double_text,
             ):
                 yield sse_chunk
         except Exception as exc:

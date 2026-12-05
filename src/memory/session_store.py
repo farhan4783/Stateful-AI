@@ -265,6 +265,87 @@ class SessionStore:
                 lines.append(json.dumps(record, ensure_ascii=False))
         return "\n".join(lines)
 
+    def export_all_jsonl(self, fmt: str = "sft", only_golden: bool = False) -> str:
+        """Export training pairs across all sessions in the platform."""
+        sessions = self.list_sessions()
+        all_lines: list[str] = []
+        for s in sessions:
+            sid = s["session_id"]
+            if only_golden:
+                session = self.get_session(sid)
+                if not session:
+                    continue
+                msgs = session["messages"]
+                for idx in range(len(msgs) - 1):
+                    curr, nxt = msgs[idx], msgs[idx + 1]
+                    if curr["role"] == "user" and nxt["role"] == "assistant" and nxt.get("feedback") == "golden":
+                        if fmt == "dpo":
+                            intent = (nxt.get("stimulus") or {}).get("intent", "casual")
+                            rec = {
+                                "prompt": curr["content"],
+                                "chosen": nxt["content"],
+                                "rejected": f"Certainly! As an AI language model, I understand your {intent} message. ✨🌟",
+                                "affective_metadata": {"state": nxt.get("state"), "feedback": "golden"},
+                            }
+                        else:
+                            rec = {
+                                "messages": [
+                                    {"role": "user", "content": curr["content"]},
+                                    {"role": "assistant", "content": nxt["content"]},
+                                ],
+                                "affective_metadata": {"state": nxt.get("state"), "feedback": "golden"},
+                            }
+                        all_lines.append(json.dumps(rec, ensure_ascii=False))
+            else:
+                chunk = self.export_dpo_jsonl(sid) if fmt == "dpo" else self.export_training_jsonl(sid)
+                if chunk:
+                    all_lines.extend(chunk.splitlines())
+        return "\n".join(all_lines)
+
+    def get_analytics(self) -> dict[str, Any]:
+        """Compute platform-wide affective telemetry and flywheel curation stats."""
+        with self._connect() as conn:
+            total_sessions = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            rows = conn.execute(
+                "SELECT role, state_json, feedback FROM messages"
+            ).fetchall()
+
+        total_turns = 0
+        golden = 0
+        rejected = 0
+        archetype_counts: dict[str, int] = {}
+        p_sum = a_sum = d_sum = 0.0
+
+        for r in rows:
+            if r["role"] == "assistant":
+                total_turns += 1
+                if r["feedback"] == "golden":
+                    golden += 1
+                elif r["feedback"] == "rejected":
+                    rejected += 1
+                if r["state_json"]:
+                    st = json.loads(r["state_json"])
+                    arch = st.get("archetype", "chill")
+                    archetype_counts[arch] = archetype_counts.get(arch, 0) + 1
+                    pad = st.get("pad", {})
+                    p_sum += float(pad.get("pleasure", 0.0))
+                    a_sum += float(pad.get("arousal", 0.0))
+                    d_sum += float(pad.get("dominance", 0.0))
+
+        denom = max(total_turns, 1)
+        return {
+            "total_sessions": total_sessions,
+            "total_assistant_turns": total_turns,
+            "golden_turns": golden,
+            "rejected_turns": rejected,
+            "archetype_distribution": archetype_counts,
+            "average_pad": {
+                "pleasure": round(p_sum / denom, 3),
+                "arousal": round(a_sum / denom, 3),
+                "dominance": round(d_sum / denom, 3),
+            },
+        }
+
     def export_dpo_jsonl(self, session_id: str) -> str:
         """Export Phase-2 DPO preference pairs (prompt, chosen, rejected)."""
         session = self.get_session(session_id)
@@ -294,3 +375,84 @@ class SessionStore:
                 }
                 lines.append(json.dumps(record, ensure_ascii=False))
         return "\n".join(lines)
+
+    def export_all_jsonl(self, fmt: str = "sft", only_golden: bool = False) -> str:
+        """Export training pairs across all sessions in the platform."""
+        sessions = self.list_sessions()
+        all_lines: list[str] = []
+        for s in sessions:
+            sid = s["session_id"]
+            if only_golden:
+                session = self.get_session(sid)
+                if not session:
+                    continue
+                msgs = session["messages"]
+                for idx in range(len(msgs) - 1):
+                    curr, nxt = msgs[idx], msgs[idx + 1]
+                    if curr["role"] == "user" and nxt["role"] == "assistant" and nxt.get("feedback") == "golden":
+                        if fmt == "dpo":
+                            intent = (nxt.get("stimulus") or {}).get("intent", "casual")
+                            rec = {
+                                "prompt": curr["content"],
+                                "chosen": nxt["content"],
+                                "rejected": f"Certainly! As an AI language model, I understand your {intent} message. ✨🌟",
+                                "affective_metadata": {"state": nxt.get("state"), "feedback": "golden"},
+                            }
+                        else:
+                            rec = {
+                                "messages": [
+                                    {"role": "user", "content": curr["content"]},
+                                    {"role": "assistant", "content": nxt["content"]},
+                                ],
+                                "affective_metadata": {"state": nxt.get("state"), "feedback": "golden"},
+                            }
+                        all_lines.append(json.dumps(rec, ensure_ascii=False))
+            else:
+                chunk = self.export_dpo_jsonl(sid) if fmt == "dpo" else self.export_training_jsonl(sid)
+                if chunk:
+                    all_lines.extend(chunk.splitlines())
+        return "\n".join(all_lines)
+
+    def get_analytics(self) -> dict[str, Any]:
+        """Compute platform-wide affective telemetry and flywheel curation stats."""
+        with self._connect() as conn:
+            total_sessions = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            rows = conn.execute(
+                "SELECT role, state_json, feedback FROM messages"
+            ).fetchall()
+
+        total_turns = 0
+        golden = 0
+        rejected = 0
+        archetype_counts: dict[str, int] = {}
+        p_sum = a_sum = d_sum = 0.0
+
+        for r in rows:
+            if r["role"] == "assistant":
+                total_turns += 1
+                if r["feedback"] == "golden":
+                    golden += 1
+                elif r["feedback"] == "rejected":
+                    rejected += 1
+                if r["state_json"]:
+                    st = json.loads(r["state_json"])
+                    arch = st.get("archetype", "chill")
+                    archetype_counts[arch] = archetype_counts.get(arch, 0) + 1
+                    pad = st.get("pad", {})
+                    p_sum += float(pad.get("pleasure", 0.0))
+                    a_sum += float(pad.get("arousal", 0.0))
+                    d_sum += float(pad.get("dominance", 0.0))
+
+        denom = max(total_turns, 1)
+        return {
+            "total_sessions": total_sessions,
+            "total_assistant_turns": total_turns,
+            "golden_turns": golden,
+            "rejected_turns": rejected,
+            "archetype_distribution": archetype_counts,
+            "average_pad": {
+                "pleasure": round(p_sum / denom, 3),
+                "arousal": round(a_sum / denom, 3),
+                "dominance": round(d_sum / denom, 3),
+            },
+        }

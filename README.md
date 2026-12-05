@@ -1,34 +1,38 @@
-# Aura — AffectiveAI (v0.2)
+# Aura — AffectiveAI Platform (v0.3)
 
-Stateful emotional & expressive conversational AI built around **3D PAD Mood Physics**, **OCC Cognitive Appraisal**, **Cross-Session Episodic Memory**, **Live SSE Streaming**, a **DPO/SFT Training Flywheel**, and a **Chrome Extension Plugin**.
+Stateful emotional & expressive conversational AI platform built around **3D PAD Mood Physics**, **OCC Cognitive Appraisal**, **Cross-Session Episodic Memory**, **Emotion-Modulated Voice**, an **OpenAI-Compatible `/v1` Proxy**, a **Telegram Bot**, a **Chrome Extension Plugin**, and a **DPO/SFT Training Flywheel**.
 
-## Key Features
-- **3D PAD State Machine + OCC Appraisal:** Tracks Pleasure, Arousal, Dominance, inertia/decay toward baseline, rapport closeness (`0.0–1.0`), and OCC emotion labels.
-- **Natural Emoji & Texting Grammar:** Eliminates corporate AI filler (`"Certainly!"`, `"As an AI"`, `✨`, `🌟`), enforces reaction emoji caps, and drops emojis automatically for serious/technical or crisis queries.
-- **Cross-Session Episodic Memory:** Remembers personal facts, projects, preferences, and milestones across chats.
-- **Mood Aura Web UI:** Live SVG PAD trajectory chart, animated Mood Aura orb, Persona Presets, Reactivity/Decay sliders, and Golden/Reject buttons for DPO dataset curation.
-- **Chrome Browser Extension (`extension/`):** Sits on top of `chatgpt.com`, `claude.ai`, and `gemini.google.com` via `/api/plugin/steer`.
-- **Phase-2 QLoRA + DPO Trainer (`src/training/train_qlora_dpo.py`):** Ready to fine-tune open weights (`Qwen 2.5` / `Llama 3.3`) on exported `.jsonl` datasets.
+## What's Inside
+- **PAD + OCC Emotion Engine (`src/engine/`):** Tracks Pleasure, Arousal, Dominance, inertia/decay, rapport closeness (`0.0–1.0`), and OCC appraisal labels.
+- **Natural Emoji & Double-Texting Sanitizer (`src/engine/sanitizer.py`):** Removes corporate filler and corporate sparkle emojis, enforces reaction emoji density, drops emojis on technical/crisis messages, and supports realistic multi-bubble double-texting.
+- **Automated Evaluator (`src/engine/evaluator.py`) & A/B Compare (`/api/compare`):** Benchmarks Aura's human-like replies against standard corporate AI replies.
+- **Cross-Session Episodic Memory (`src/memory/episodic.py`):** Extracts & recalls user identity, projects, preferences, and emotional milestones across sessions.
+- **Drop-In OpenAI `/v1/chat/completions` Proxy (`src/api/openai_compat.py`):** Point any OpenAI SDK, Cursor, or OpenWebUI client to `http://127.0.0.1:8000/v1` (models: `aura-affective`, `aura-hype-coach`, `aura-night-listener`, `aura-witty-techie`).
+- **Mood Aura Web UI (`frontend/`):** Live SSE token streaming, SVG PAD trajectory chart, Web Speech voice input + PAD-modulated TTS, A/B Comparison modal, and Platform Analytics + Global SFT/DPO Export.
+- **Chrome Extension (`extension/`):** Adds floating **Aura Steer** and **Humanize Reply** buttons on `chatgpt.com`, `claude.ai`, and `gemini.google.com`.
+- **Telegram Bot (`bot_telegram.py`):** Async Telegram adapter with `/mood`, `/preset`, double-texting, and persistent memory.
+- **Phase-2 Training Flywheel (`src/training/`):** Synthetic dataset bootstrap (`synthetic_generator.py`) + QLoRA SFT/DPO trainer (`train_qlora_dpo.py`).
 
 ## Quick Start
 
-### 1. Start the Affective Server & Web UI
+### 1. Start the Server & Web UI
 ```powershell
 & "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" -m uvicorn src.api.main:app --reload --port 8000
 ```
 Open `http://127.0.0.1:8000` in your browser.
 
-### 2. Load the Chrome Extension ("Plugin Mode")
-1. Open `chrome://extensions` in Chrome/Edge and enable **Developer mode**.
-2. Click **Load unpacked** and select the `extension/` folder.
-3. Keep the FastAPI server running on port `8000` and open ChatGPT, Claude, or Gemini — click the floating **Aura Steer** pill before sending a message!
-
-### 3. Run the Terminal CLI
+### 2. Run the Telegram Bot (Optional)
 ```powershell
-& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" cli_test.py --preset balanced
+& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" bot_telegram.py --token YOUR_TELEGRAM_BOT_TOKEN
 ```
 
-### 4. Run Tests
+### 3. Run the CLI or Generate Phase-2 Seed Datasets
+```powershell
+& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" cli_test.py --preset balanced
+& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" -m src.training.synthetic_generator
+```
+
+### 4. Run Full Test Suite
 ```powershell
 & "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" -m pytest -v
 ```
