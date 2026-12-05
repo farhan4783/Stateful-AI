@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import random
 from dataclasses import dataclass
 from typing import AsyncIterator
 
@@ -12,6 +11,7 @@ import httpx
 
 from src.config import get_setting
 from src.engine.state_machine import AffectiveState, Stimulus
+from src.llm.smart_responder import generate_smart_demo_reply
 
 
 @dataclass
@@ -125,6 +125,23 @@ class UnifiedLLMClient:
             yield word + (" " if idx < len(words) - 1 else "")
             await asyncio.sleep(0.015)
 
+    @staticmethod
+    def _normalize_alternation(messages: list[dict[str, str]]) -> list[dict[str, str]]:
+        """Merge consecutive same-role messages and ensure history starts with 'user'."""
+        merged: list[dict[str, str]] = []
+        for m in messages:
+            role = "assistant" if m.get("role") == "assistant" else "user"
+            content = (m.get("content") or "").strip()
+            if not content:
+                continue
+            if not merged and role != "user":
+                continue
+            if merged and merged[-1]["role"] == role:
+                merged[-1]["content"] = f"{merged[-1]['content']}\n{content}"
+            else:
+                merged.append({"role": role, "content": content})
+        return merged
+
     async def _call_gemini(
         self, system_prompt: str, messages: list[dict[str, str]], config: LLMConfig
     ) -> str:
@@ -132,17 +149,18 @@ class UnifiedLLMClient:
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{config.model}:generateContent?key={config.api_key}"
         )
+        normalized = self._normalize_alternation(messages)
         contents = [
             {
                 "role": "model" if msg["role"] == "assistant" else "user",
                 "parts": [{"text": msg["content"]}],
             }
-            for msg in messages
+            for msg in normalized
         ]
         payload = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
-            "generationConfig": {"temperature": config.temperature, "maxOutputTokens": 600},
+            "generationConfig": {"temperature": config.temperature, "maxOutputTokens": 1200},
         }
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(url, json=payload)
@@ -161,17 +179,18 @@ class UnifiedLLMClient:
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{config.model}:streamGenerateContent?alt=sse&key={config.api_key}"
         )
+        normalized = self._normalize_alternation(messages)
         contents = [
             {
                 "role": "model" if msg["role"] == "assistant" else "user",
                 "parts": [{"text": msg["content"]}],
             }
-            for msg in messages
+            for msg in normalized
         ]
         payload = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
-            "generationConfig": {"temperature": config.temperature, "maxOutputTokens": 600},
+            "generationConfig": {"temperature": config.temperature, "maxOutputTokens": 1200},
         }
         async with httpx.AsyncClient(timeout=60.0) as client:
             async with client.stream("POST", url, json=payload) as resp:
@@ -197,7 +216,7 @@ class UnifiedLLMClient:
         payload = {
             "model": config.model,
             "temperature": config.temperature,
-            "max_tokens": 600,
+            "max_tokens": 1200,
             "messages": [{"role": "system", "content": system_prompt}, *messages],
         }
         headers = {"Authorization": f"Bearer {config.api_key}", "Content-Type": "application/json"}
@@ -215,7 +234,7 @@ class UnifiedLLMClient:
         payload = {
             "model": config.model,
             "temperature": config.temperature,
-            "max_tokens": 600,
+            "max_tokens": 1200,
             "stream": True,
             "messages": [{"role": "system", "content": system_prompt}, *messages],
         }
@@ -245,10 +264,10 @@ class UnifiedLLMClient:
         }
         payload = {
             "model": config.model,
-            "max_tokens": 600,
+            "max_tokens": 1200,
             "temperature": config.temperature,
             "system": system_prompt,
-            "messages": messages,
+            "messages": self._normalize_alternation(messages),
         }
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
@@ -268,11 +287,11 @@ class UnifiedLLMClient:
         }
         payload = {
             "model": config.model,
-            "max_tokens": 600,
+            "max_tokens": 1200,
             "temperature": config.temperature,
             "stream": True,
             "system": system_prompt,
-            "messages": messages,
+            "messages": self._normalize_alternation(messages),
         }
         async with httpx.AsyncClient(timeout=60.0) as client:
             async with client.stream("POST", url, headers=headers, json=payload) as resp:
@@ -335,75 +354,7 @@ class UnifiedLLMClient:
         stimulus: Stimulus | None,
         memories: list[str] | None = None,
     ) -> str:
-        """Context- and memory-aware local simulator for testing PAD transitions without API keys."""
-        last_user = messages[-1]["content"].strip() if messages else ""
-        lower = last_user.lower()
-        archetype = state.archetype_key if state else "chill"
-        intent = stimulus.intent if stimulus else "casual"
-        rapport = state.rapport if state else 0.25
-
-        if intent == "serious" or (stimulus and not stimulus.is_casual):
-            return (
-                "Got it — shifting out of casual mode for a sec so we stay sharp. "
-                "Break down the exact constraint or error you're hitting, and we can tackle it step by step. "
-                "(Tip: add a Gemini, OpenAI, Claude, or Ollama key in Settings for full live reasoning!)"
-            )
-
-        if "my name is " in lower:
-            name = last_user.split("my name is ", 1)[-1].split()[0].strip(".,!?")
-            return f"oh nice to actually meet you {name}! gonna remember that 😌 what are you up to today?"
-
-        if ("remember" in lower or "who am i" in lower) and memories:
-            return f"of course I remember — {memories[0].replace('User mentioned: ', '')} 👀"
-
-        if archetype == "guarded" or intent == "hostile":
-            return random.choice([
-                "alright, chill. we can talk when you're not snapping at me 😐",
-                "yeah, not really vibing with that tone. what's actually going on?",
-                "okay. taking a step back for a second 😶",
-            ])
-
-        if archetype == "empathetic" or intent == "venting":
-            return random.choice([
-                "ugh no, I'm really sorry you're dealing with that 🫂 take a breather first — what happened?",
-                "honestly that sounds exhausting 🥺 don't even try to fix everything tonight, just vent it out",
-                "man that's actually so unfair 🤍 I'm right here if you just wanna talk through it",
-            ])
-
-        if archetype == "hyped" or intent == "hype":
-            return random.choice([
-                "WAIT NO WAY!! LETS GOOOO 🔥🥳 knew you were gonna pull it off!!",
-                "BROOO THATS MASSIVE 😭🔥 celebrate properly tonight!!",
-                "YESSS 🙌🔥 tell me literally everything, how did it feel??",
-            ])
-
-        if archetype == "playful" or intent == "banter":
-            if rapport >= 0.5:
-                return random.choice([
-                    "nah you did NOT just say that with a straight face 💀👀",
-                    "wait hold on let's unpack that chaos real quick 😭😏",
-                    "okay main character energy, I see you 🙃👀",
-                ])
-            return random.choice([
-                "wait what are you even plotting right now 👀💀",
-                "lmaooo okay fair enough 😏",
-            ])
-
-        if any(g in lower for g in ["hi", "hey", "hello", "yo", "sup", "what's up", "whats up"]):
-            return random.choice([
-                "heyyy what's the vibe today? 😌",
-                "yo! how's your day actually going? ☕",
-                "hey you 🙂 what's on your mind?",
-            ])
-
-        if intent == "praise":
-            return random.choice([
-                "aww stoppp you're gonna make my mood meter max out 🥹",
-                "always got your back fr 🙌😌",
-            ])
-
-        return random.choice([
-            "wait yeah I actually get what you mean 😌 tell me more",
-            "honestly that tracks ☕ how are you feeling about it though?",
-            "okay wait that's lowkey interesting 👀 walk me through it",
-        ])
+        """Context-, math-, knowledge-, and memory-aware local responder."""
+        return generate_smart_demo_reply(
+            messages=messages, state=state, stimulus=stimulus, memories=memories
+        )

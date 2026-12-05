@@ -254,15 +254,18 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
 async def compare(req: CompareRequest) -> dict[str, Any]:
     """Compare unsteered corporate assistant vs Aura PAD-steered response."""
     pipeline = get_pipeline()
-    return await pipeline.compare_turn(
-        user_message=req.message,
-        provider=req.provider,
-        model=req.model,
-        api_key=req.api_key,
-        base_url=req.base_url,
-        preset=req.preset,
-        emoji_intensity=req.emoji_intensity,
-    )
+    try:
+        return await pipeline.compare_turn(
+            user_message=req.message,
+            provider=req.provider,
+            model=req.model,
+            api_key=req.api_key,
+            base_url=req.base_url,
+            preset=req.preset,
+            emoji_intensity=req.emoji_intensity,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Comparison pipeline error: {exc}") from exc
 
 
 @router.post("/evaluate")

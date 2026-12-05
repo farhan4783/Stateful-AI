@@ -1,4 +1,4 @@
-"""Fast emotion, arousal, intent, and crisis stimulus classifier."""
+"""Fast emotion, arousal, intent, question-type, and crisis stimulus classifier."""
 
 from __future__ import annotations
 
@@ -21,38 +21,49 @@ CRISIS_PATTERNS = [
     r"\bdon'?t want to be here anymore\b",
 ]
 
-HOSTILE_WORDS = {
+HOSTILE_TERMS = [
     "shut up", "useless", "stupid", "idiot", "trash", "garbage", "hate you",
-    "annoying", "dumb", "pathetic", "cringe", "f***", "fuck you", "stfu",
-}
+    "annoying", "dumb", "pathetic", "cringe", "fuck you", "stfu",
+]
 
-HYPE_WORDS = {
-    "passed", "promoted", "got the job", "won", "accepted", "lets go", "let's go",
-    "omg", "amazing", "awesome", "hyped", "excited", "yay", "woohoo", "finally",
-    "crushed it", "nailed it", "dream come true",
-}
+HYPE_TERMS = [
+    "passed", "promoted", "got the job", "got the offer", "offer letter", "won",
+    "accepted", "lets go", "let's go", "omg", "amazing", "awesome", "hyped",
+    "excited", "yay", "woohoo", "finally", "crushed it", "nailed it", "dream come true",
+]
 
-VENTING_WORDS = {
-    "exhausted", "drained", "tired", "rough day", "bad day", "stressed", "overwhelmed",
-    "burned out", "burnt out", "anxious", "sad", "crying", "cried", "lonely", "heartbroken",
-    "failed", "bombed", "blamed me", "unfair", "depressed", "hopeless", "struggling",
-}
+VENTING_TERMS = [
+    "exhausted", "drained", "tired", "rough day", "bad day", "stressed", "stressing",
+    "overwhelmed", "burned out", "burnt out", "anxious", "sad", "crying", "cried",
+    "lonely", "heartbroken", "failed", "bombed", "blamed me", "unfair", "depressed",
+    "hopeless", "struggling", "miserable", "burnt",
+]
 
-PRAISE_WORDS = {
+PRAISE_TERMS = [
     "thank you", "thanks", "appreciate", "love talking", "you're the best", "helpful",
-    "you get me", "glad i talked", "bestie", "bro", "goat", "legend",
-}
+    "you get me", "glad i talked", "bestie", "goat", "legend",
+]
 
-BANTER_WORDS = {
+BANTER_TERMS = [
     "lmao", "lmfao", "lol", "bruh", "bro what", "no way", "deadass", "fr",
-    "roast", "jk", "kidding", "wild", "chaotic", "unhinged", "tea", "spill",
-}
+    "roast", "jk", "kidding", "wild", "chaotic", "unhinged", "spill the tea",
+]
 
-SERIOUS_TECH_WORDS = {
-    "algorithm", "sql", "python", "javascript", "docker", "kubernetes", "contract",
-    "legal", "medical", "diagnosis", "tax", "equation", "theorem", "architecture",
-    "debug", "stack trace", "exception", "api endpoint",
-}
+SERIOUS_TECH_TERMS = [
+    "algorithm", "sql", "python", "javascript", "typescript", "docker", "kubernetes",
+    "contract", "legal", "medical", "diagnosis", "tax", "equation", "theorem",
+    "architecture", "debug", "stack trace", "exception", "api endpoint", "asyncio",
+    "database", "tcp", "udp", "memory leak", "compiler", "neural network",
+]
+
+
+def _contains_any_term(lower_text: str, terms: list[str]) -> bool:
+    """Match whole words/phrases using word boundaries so 'fr' never matches 'from'."""
+    for term in terms:
+        pattern = r"\b" + re.escape(term) + r"\b"
+        if re.search(pattern, lower_text):
+            return True
+    return False
 
 
 class StimulusClassifier:
@@ -83,19 +94,17 @@ class StimulusClassifier:
                     reason="Crisis safety pattern detected",
                 )
 
-        # Punctuation & casing cues
         exclamations = cleaned.count("!")
         questions = cleaned.count("?")
         caps_ratio = sum(1 for c in cleaned if c.isupper()) / max(len(cleaned), 1)
         is_shouty = caps_ratio > 0.45 and len(cleaned) >= 6
 
-        # Emoji cues in user input
         positive_emojis = any(e in cleaned for e in ["😂", "🤣", "🥳", "🔥", "❤️", "🙌", "😊", "🥹", "✨"])
         negative_emojis = any(e in cleaned for e in ["😢", "😭", "💔", "😞", "😔", "😡", "🤬"])
         banter_emojis = any(e in cleaned for e in ["💀", "👀", "🙃", "😏", "🤡"])
 
         # 2. Hostility check
-        if any(w in lower for w in HOSTILE_WORDS):
+        if _contains_any_term(lower, HOSTILE_TERMS):
             return Stimulus(
                 delta_pleasure=-0.85,
                 delta_arousal=0.45,
@@ -107,21 +116,25 @@ class StimulusClassifier:
                 reason="Hostile or dismissive tone detected",
             )
 
-        # 3. Serious / technical / factual query check
-        if any(w in lower for w in SERIOUS_TECH_WORDS) or len(cleaned) > 260:
+        # 3. Venting / Sadness / Stress (checked BEFORE tech words so "python is stressing me out" is venting)
+        if _contains_any_term(lower, VENTING_TERMS) or negative_emojis:
             return Stimulus(
-                delta_pleasure=0.05,
-                delta_arousal=-0.10,
-                delta_dominance=0.15,
-                intent="serious",
-                rapport_delta=0.01,
-                is_casual=False,
-                confidence=0.80,
-                reason="Serious or technical inquiry detected",
+                delta_pleasure=-0.30,
+                delta_arousal=-0.65,
+                delta_dominance=-0.35,
+                intent="venting",
+                rapport_delta=self.rapport_gain,
+                is_casual=True,
+                confidence=0.86,
+                reason="Emotional vulnerability or venting detected",
             )
 
         # 4. Hype / Celebration
-        if any(w in lower for w in HYPE_WORDS) or (is_shouty and exclamations >= 1) or (exclamations >= 2 and positive_emojis):
+        if (
+            _contains_any_term(lower, HYPE_TERMS)
+            or (is_shouty and exclamations >= 1)
+            or (exclamations >= 2 and positive_emojis)
+        ):
             return Stimulus(
                 delta_pleasure=0.85,
                 delta_arousal=0.90,
@@ -133,21 +146,21 @@ class StimulusClassifier:
                 reason="High-energy excitement or celebration",
             )
 
-        # 5. Venting / Sadness / Stress
-        if any(w in lower for w in VENTING_WORDS) or negative_emojis:
+        # 5. Serious / technical / long factual query check
+        if _contains_any_term(lower, SERIOUS_TECH_TERMS) or len(cleaned) > 260:
             return Stimulus(
-                delta_pleasure=-0.30,
-                delta_arousal=-0.65,
-                delta_dominance=-0.35,
-                intent="venting",
-                rapport_delta=self.rapport_gain,  # Vulnerability builds closeness
-                is_casual=True,
-                confidence=0.86,
-                reason="Emotional vulnerability or venting detected",
+                delta_pleasure=0.05,
+                delta_arousal=-0.10,
+                delta_dominance=0.15,
+                intent="serious",
+                rapport_delta=0.01,
+                is_casual=False,
+                confidence=0.82,
+                reason="Serious or technical inquiry detected",
             )
 
         # 6. Banter / Playful teasing
-        if any(w in lower for w in BANTER_WORDS) or banter_emojis:
+        if _contains_any_term(lower, BANTER_TERMS) or banter_emojis:
             return Stimulus(
                 delta_pleasure=0.35,
                 delta_arousal=0.55,
@@ -160,7 +173,7 @@ class StimulusClassifier:
             )
 
         # 7. Warm praise / gratitude
-        if any(w in lower for w in PRAISE_WORDS) or positive_emojis:
+        if _contains_any_term(lower, PRAISE_TERMS) or positive_emojis:
             return Stimulus(
                 delta_pleasure=0.50,
                 delta_arousal=0.20,
@@ -172,8 +185,11 @@ class StimulusClassifier:
                 reason="Warmth or appreciation expressed",
             )
 
-        # 8. Default casual chat
-        arousal_bump = 0.12 if (exclamations > 0 or questions > 1) else -0.05
+        # 8. Default casual chat (including casual questions!)
+        arousal_bump = 0.12 if (exclamations > 0 or questions > 0) else -0.05
+        is_q = questions > 0 or bool(
+            re.match(r"^(what|why|how|who|where|when|should|can|could|suggest|recommend|tell me)\b", lower)
+        )
         return Stimulus(
             delta_pleasure=0.15,
             delta_arousal=arousal_bump,
@@ -181,8 +197,8 @@ class StimulusClassifier:
             intent="casual",
             rapport_delta=0.02,
             is_casual=True,
-            confidence=0.70,
-            reason="Everyday casual conversation",
+            confidence=0.75,
+            reason="Casual question" if is_q else "Everyday casual conversation",
         )
 
     @staticmethod

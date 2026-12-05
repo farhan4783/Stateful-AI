@@ -75,43 +75,49 @@ async def openai_chat_completions(
         created = int(time.time())
 
         async def sse_gen():
-            result = await pipeline.process_turn(
-                user_message=last_user_message,
-                session_id=session_id,
-                provider=x_aura_provider,
-                api_key=x_aura_api_key,
-                preset=preset,
-            )
-            words = result.reply.split(" ")
-            for idx, word in enumerate(words):
-                token = word + (" " if idx < len(words) - 1 else "")
-                chunk = {
+            try:
+                result = await pipeline.process_turn(
+                    user_message=last_user_message,
+                    session_id=session_id,
+                    provider=x_aura_provider,
+                    api_key=x_aura_api_key,
+                    preset=preset,
+                )
+                words = result.reply.split(" ")
+                for idx, word in enumerate(words):
+                    token = word + (" " if idx < len(words) - 1 else "")
+                    chunk = {
+                        "id": completion_id,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": req.model,
+                        "choices": [{"index": 0, "delta": {"content": token}, "finish_reason": None}],
+                    }
+                    yield f"data: {json.dumps(chunk)}\n\n"
+                end_chunk = {
                     "id": completion_id,
                     "object": "chat.completion.chunk",
                     "created": created,
                     "model": req.model,
-                    "choices": [{"index": 0, "delta": {"content": token}, "finish_reason": None}],
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
                 }
-                yield f"data: {json.dumps(chunk)}\n\n"
-            end_chunk = {
-                "id": completion_id,
-                "object": "chat.completion.chunk",
-                "created": created,
-                "model": req.model,
-                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-            }
-            yield f"data: {json.dumps(end_chunk)}\n\n"
-            yield "data: [DONE]\n\n"
+                yield f"data: {json.dumps(end_chunk)}\n\n"
+                yield "data: [DONE]\n\n"
+            except Exception as exc:
+                yield f"data: {json.dumps({'error': {'message': str(exc)}})}\n\n"
 
         return StreamingResponse(sse_gen(), media_type="text/event-stream")
 
-    result = await pipeline.process_turn(
-        user_message=last_user_message,
-        session_id=session_id,
-        provider=x_aura_provider,
-        api_key=x_aura_api_key,
-        preset=preset,
-    )
+    try:
+        result = await pipeline.process_turn(
+            user_message=last_user_message,
+            session_id=session_id,
+            provider=x_aura_provider,
+            api_key=x_aura_api_key,
+            preset=preset,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Affective proxy error: {exc}") from exc
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex[:16]}",
         "object": "chat.completion",

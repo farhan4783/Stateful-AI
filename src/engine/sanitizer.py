@@ -197,10 +197,16 @@ class OutputSanitizer:
 
     @staticmethod
     def _soften_casual_casing(text: str) -> str:
-        # Lowercase leading word unless it's "I", "I'm", "I've", "I'll", or an all-caps acronym.
+        # Lowercase common conversational starters while preserving proper nouns & acronyms.
         if not text:
             return text
-        first_word = text.split(" ", 1)[0]
-        if first_word in {"I", "I'm", "I've", "I'll", "I'd"} or (len(first_word) > 1 and first_word.isupper()):
-            return text
-        return text[0].lower() + text[1:]
+        casual_starters = {
+            "that", "yeah", "yes", "honestly", "wait", "oh", "hey", "heyyy", "yo",
+            "man", "sounds", "looks", "sure", "no", "totally", "same", "fair",
+            "got", "okay", "ok", "alright", "actually", "good", "easy", "short",
+            "depends", "if", "aw", "aww", "ugh", "hmm", "oof", "nice", "real",
+        }
+        first_word = re.split(r"[\s,!?]+", text, maxsplit=1)[0]
+        if first_word.lower() in casual_starters and not (len(first_word) > 1 and first_word.isupper()):
+            return text[0].lower() + text[1:]
+        return text

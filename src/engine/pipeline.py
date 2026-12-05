@@ -109,14 +109,9 @@ class AffectivePipeline:
             emoji_intensity=emoji_intensity,
         )
 
-        # 5. Persist user message & fetch short conversational window
-        self.store.append_message(
-            session_id=sid,
-            role="user",
-            content=user_message,
-            stimulus=stimulus.to_dict(),
-        )
-        history = self.store.get_history_for_llm(sid, limit=16)
+        # 5. Fetch conversational window & append current user message in memory first
+        history = self.store.get_history_for_llm(sid, limit=15)
+        history.append({"role": "user", "content": user_message})
 
         return {
             "session": session,
@@ -161,6 +156,12 @@ class AffectivePipeline:
             snippet = ctx["user_message"].strip().replace("\n", " ")
             new_title = snippet[:36] + ("..." if len(snippet) > 36 else "")
 
+        self.store.append_message(
+            session_id=ctx["sid"],
+            role="user",
+            content=ctx["user_message"],
+            stimulus=stimulus.to_dict(),
+        )
         msg_id = self.store.append_message(
             session_id=ctx["sid"],
             role="assistant",

@@ -1,0 +1,128 @@
+# Project AffectiveAI (Aura) — Detailed Build & Progress Log (`detail.md`)
+
+This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.3+**.
+
+---
+
+## 1. Core Idea & Two-Direction Strategy
+
+Modern LLMs (ChatGPT, Claude, Gemini) suffer from an **"Assistant Monotone"** — they are emotionally stateless, overly formal, and spam corporate emojis (`✨`, `🌟`, `🎉`).  
+We architected a two-direction roadmap documented in `implementation_plan.md`:
+
+1. **Direction 1 — Affective Middleware / Plugin Engine (Built & Active):**
+   Sits on top of any LLM (Google Gemini, OpenAI, Anthropic Claude, Ollama, or built-in offline engine), tracks persistent emotions across turns, steers tone/emojis dynamically, and sanitizes outputs.
+2. **Direction 2 — Native Affective Model & Flywheel (Data & Training Ready):**
+   Harvests golden SFT & DPO preference datasets from Direction 1 interactions and provides QLoRA SFT + DPO fine-tuning scripts for open-weights models (`Qwen 2.5` / `Llama 3.3`).
+
+---
+
+## 2. Complete Architecture & Implemented Modules
+
+### 2.1 Configuration (`config/`)
+- **`config/emotion_profiles.yaml`**:
+  - Baseline PAD vector (`pleasure=0.30`, `arousal=-0.15`, `dominance=0.10`, `rapport=0.25`).
+  - Physics constants (`reactivity_alpha=0.55`, `decay_lambda=0.18`, rapport gain/loss).
+  - 5 Mood Archetypes with PAD targets, aura colors, pacing rules, and reaction emojis:
+    - `chill` (*Chill / Grounded*)
+    - `hyped` (*Hyped / Celebratory*)
+    - `playful` (*Playful / Sassy Banter*)
+    - `empathetic` (*Empathetic Comfort*)
+    - `guarded` (*Guarded / Hurt*)
+  - 3 Rapport Tiers (`acquaintance`, `casual_friend`, `confidant`).
+  - 4 Persona Presets (`balanced`, `hype_coach`, `night_listener`, `witty_techie`).
+- **`config/emoji_rules.yaml`**:
+  - Banned corporate fluff emojis (`✨`, `🌟`, `🎉`, `🤖`, `💡`, `🎯`), hyped-mode overrides (`🚀`), density caps (casual vs serious vs guarded), robotic phrase stripping list, and crisis helpline template.
+
+### 2.2 Core Affective Engine (`src/engine/`)
+- **`src/engine/state_machine.py`**:
+  - Continuous 3D PAD state vector (`PADVector`) with inertia and exponential decay toward baseline:
+    $$\mathbf{S}_{t} = (1 - \lambda) \cdot (\mathbf{S}_{t-1} + \alpha \cdot \Delta\mathbf{E}_{\text{stimulus}}) + \lambda \cdot \mathbf{S}_{\text{base}}$$
+  - Dynamic preset/slider overrides (`alpha_override`, `decay_override`), Euclidean archetype matching, rapport accumulator (`0.0–1.0`), and crisis safety override.
+- **`src/engine/occ_appraisal.py`**:
+  - OCC Cognitive Appraisal Layer (`OCCAppraiser`) mapping events, agent actions, and objects to discrete emotional labels (*Happy-for / Joy*, *Pity / Solidarity*, *Reproach / Irritation*, *Gratitude / Pride*, *Amusement / Playful Wit*, *Focused Interest*, *Relief*, *Compassion / Care*).
+- **`src/engine/classifier.py`**:
+  - `StimulusClassifier` detecting `crisis`, `hostile`, `venting`, `hype`, `serious`, `banter`, `praise`, and `casual` (including casual questions).
+  - Supports both instant heuristic classification and optional LLM JSON micro-classification (`ENABLE_LLM_CLASSIFIER=true`).
+- **`src/engine/prompt_builder.py`**:
+  - `PromptBuilder` compiling PAD coordinates, OCC appraisal, rapport tier, recalled episodic memories, answer-first substance directives, few-shot style anchors, and emoji syntax rules into a dynamic system prompt.
+- **`src/engine/sanitizer.py`**:
+  - `OutputSanitizer` enforcing:
+    - Chained robotic phrase stripping (`"Certainly!"`, `"As an AI,"`, etc.).
+    - Emoji cluster deduplication (`😂😂😂` $\rightarrow$ `😂`), corporate emoji removal, and variation-selector (`\uFE0F`) cleanup.
+    - Context-aware emoji budgets (0 for serious/technical/crisis, 0–1 for guarded, 1–3 for casual depending on intensity).
+    - Natural low-arousal casing modulation (`_soften_casual_casing`) that preserves proper nouns and acronyms.
+    - Human double-texting splitter (`split_double_text`) for multi-bubble texting rhythm.
+- **`src/engine/evaluator.py`**:
+  - `AffectiveEvaluator` scoring responses (`0.0–1.0`) across 5 checks: `no_robotic_filler`, `no_corporate_emojis`, `emoji_density`, `pacing_brevity`, and `crisis_safety`.
+- **`src/engine/pipeline.py`**:
+  - `AffectivePipeline` orchestrating `prepare_turn` $\rightarrow$ `LLM` $\rightarrow$ `_finalize_turn` (with atomic SQLite turn persistence), SSE `stream_turn`, and A/B `compare_turn`.
+
+### 2.3 LLM Adapters & Smart Answer Engine (`src/llm/`)
+- **`src/llm/client.py`**:
+  - Unified async adapter (`UnifiedLLMClient`) supporting **Google Gemini**, **OpenAI**, **Anthropic Claude**, **Ollama**, and **Built-in Smart Mode** — including native SSE streaming (`stream_generate`) for all providers.
+  - Normalizes message role alternation (`_normalize_alternation`) for Gemini and Anthropic so consecutive same-role messages never trigger HTTP 400 errors.
+- **`src/llm/smart_responder.py`**:
+  - Upgraded built-in responder (`generate_smart_demo_reply`) that actually answers questions when running offline without API keys:
+    - Safe AST-based math & percentage solver (`try_math_answer`).
+    - Knowledge answers for common coding/science/lifestyle/productivity questions (`asyncio`, `TCP/UDP`, `SQL indexing`, `Python decorators`, `Docker`, food/movie/focus/sleep advice, jokes).
+    - Decision helper (`should I X or Y`), memory introduction & recall, non-repeating conversational responses, and mood/preset alignment.
+
+### 2.4 Memory & Phase-2 Training Flywheel (`src/memory/`, `src/training/`)
+- **`src/memory/session_store.py`**:
+  - SQLite persistence for sessions, turn histories, PAD trajectories, turn feedback (`golden` / `rejected`), platform analytics (`get_analytics`), and per-session or global SFT/DPO `.jsonl` export (`export_training_jsonl`, `export_dpo_jsonl`, `export_all_jsonl`).
+- **`src/memory/episodic.py`**:
+  - Cross-session `EpisodicMemoryStore` extracting user identity, projects, relationships, milestones, preferences, and major emotional events, ranked by lexical overlap + emotional weight + recency.
+- **`src/training/synthetic_generator.py`**:
+  - Generates seed `bootstrap_sft.jsonl` and `bootstrap_dpo.jsonl` pairs across all archetypes.
+- **`src/training/train_qlora_dpo.py`**:
+  - Ready-to-run Phase-2 QLoRA SFT and DPO fine-tuning script (`transformers`, `peft`, `trl`) for `Qwen/Qwen2.5-14B-Instruct` or `Llama 3.3`.
+
+### 2.5 APIs, Web UI, CLI, Telegram Bot & Chrome Extension
+- **FastAPI Backend (`src/api/main.py`, `src/api/routes.py`, `src/api/openai_compat.py`)**:
+  - Core chat & streaming: `POST /api/chat`, `POST /api/chat/stream` (SSE), `WS /api/ws/{session_id}`.
+  - Sessions & memory: `/api/sessions`, `/api/sessions/{id}/trajectory`, `/api/memories`, `/api/messages/{id}/feedback`.
+  - Evaluation & flywheel: `POST /api/compare`, `POST /api/evaluate`, `GET /api/analytics`, `GET /api/sessions/{id}/export`, `GET /api/export/all`.
+  - Browser plugin helpers: `POST /api/plugin/steer`, `POST /api/plugin/sanitize`.
+  - Drop-in OpenAI-compatible proxy: `GET /v1/models`, `POST /v1/chat/completions` (JSON + SSE).
+- **Mood Aura Web UI (`frontend/index.html`, `styles.css`, `app.js`)**:
+  - Animated Mood Aura orb, live PAD bars + SVG trajectory chart, OCC badge, Persona Preset selector, Reactivity/Decay/Emoji sliders, Human Double-Texting toggle, Web Speech STT + PAD-modulated TTS Voice Mode, A/B Comparison modal, Episodic Memory manager, Golden/Reject DPO curation buttons, and Platform Analytics modal.
+- **Terminal CLI (`cli_test.py`)**:
+  - Rich interactive CLI with `--preset`, `--provider`, `--model`, live PAD+OCC telemetry table, `/export`, and `/dpo`.
+- **Telegram Bot (`bot_telegram.py`)**:
+  - Long-polling async bot supporting `/start`, `/preset`, `/mood`, double-texting, and persistent memory.
+- **Chrome Extension (`extension/`)**:
+  - Manifest V3 extension injecting **Aura Steer** and **Humanize Reply** controls onto `chatgpt.com`, `claude.ai`, and `gemini.google.com`.
+
+---
+
+## 3. Errors Found & Resolved During Audit
+
+1. **Word-Boundary Misclassification Bug (`src/engine/classifier.py`):**
+   - *Bug:* Substring checks caused `"fr"` in `BANTER_WORDS` to match `"from"`, `"friend"`, `"free"`, `"friday"`, and `"sad"` to match `"salad"`. Also `SERIOUS_TECH_WORDS` ran before `VENTING_TERMS`, misclassifying `"python is stressing me out"` as serious technical instead of venting.
+   - *Fix:* Replaced substring matching with regex word-boundary matching (`\b...\b`) via `_contains_any_term()` and prioritized `venting` and `hype` ahead of technical keywords.
+2. **Orphaned User Messages & API Role Alternation (`src/engine/pipeline.py`, `src/llm/client.py`):**
+   - *Bug:* `prepare_turn` saved the `user` message before the LLM replied, leaving consecutive `user` messages if an API call failed or if `/api/plugin/steer` was called — which breaks Anthropic/Gemini strict role alternation.
+   - *Fix:* Kept the pending `user` message in memory during `prepare_turn`, persisted both `user` and `assistant` turns atomically in `_finalize_turn`, added `_normalize_alternation()` for Gemini/Anthropic, and increased `max_tokens` / `maxOutputTokens` from `600` to `1200`.
+3. **Chained Robotic Lead-In Stripping (`src/engine/sanitizer.py`):**
+   - *Bug:* `"Certainly! As an AI, ..."` only stripped `"Certainly!"` because `"As an AI,"` appeared earlier in the loop.
+   - *Fix:* Updated `_strip_robotic_phrases` to iterate until no leading robotic phrase remains, and restricted `_soften_casual_casing` to common conversational starters so proper names stay capitalized.
+4. **UI Preset Sync & API Error Handling (`frontend/app.js`, `src/api/routes.py`, `src/api/openai_compat.py`):**
+   - *Fix:* Synced `presetSelect` when loading existing sessions, wrapped `/api/compare` and `/v1/chat/completions` in clean error handlers, and added `SmartResponder` so Demo mode gives real, non-repetitive answers.
+
+---
+
+## 4. How to Run & Test
+
+```powershell
+# Run full test suite
+& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" -m pytest -v
+
+# Start Web UI + API + OpenAI /v1 proxy
+& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" -m uvicorn src.api.main:app --reload --port 8000
+
+# Start Interactive CLI
+& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" cli_test.py --preset balanced
+
+# Generate Phase-2 Bootstrap Datasets
+& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" -m src.training.synthetic_generator
+```

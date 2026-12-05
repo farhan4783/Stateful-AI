@@ -375,6 +375,9 @@ async function loadSession(sessionId) {
   const session = await res.json();
   state.currentSessionId = session.session_id;
   el.chatTitle.textContent = session.title || "Aura";
+  if (session.state?.preset && el.presetSelect) {
+    el.presetSelect.value = session.state.preset;
+  }
   applyAuraTelemetry(session.state);
 
   el.messagesContainer.innerHTML = "";
