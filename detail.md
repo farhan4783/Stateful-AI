@@ -1,6 +1,6 @@
 # Project AffectiveAI (Aura) — Detailed Build & Progress Log (`detail.md`)
 
-This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.4 (Intelligence, Safety Gate, Memory Control & Evaluation Benchmark)**.
+This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.5 (Industry-Level Middleware, Ablation Evaluation, SDKs & Production Packaging)**.
 
 ---
 
@@ -147,3 +147,20 @@ We architected a two-direction roadmap documented in `implementation_plan.md`:
    - Upgraded memory to hybrid character-3gram cosine + keyword retrieval with semantic vs episodic TTL types, near-duplicate consolidation, `PATCH /api/memories/{id}` editing, `POST /api/sessions/{id}/reset_relationship`, and automatic PII redaction (`redact_pii`, `contains_sensitive_secret`) on training exports.
 6. **Curated Aura Evaluation Benchmark (`src/engine/benchmark.py`):**
    - Built `AuraBenchmarkRunner` covering 14 multi-turn & edge-case scenarios across emotional recognition, intensity calibration, time decay, memory recall, communication repair, tone lock, answer integrity, emoji appropriateness, and safety — exposed via CLI and `POST /api/benchmark/run`.
+
+---
+
+## 6. v0.5 Industry-Level Platform & v0.4 Refinements Completed
+
+1. **4-Way Ablation Benchmark (`AuraBenchmarkRunner.run_ablation`, `POST /api/benchmark/ablation`):**
+   - Measures component-by-component lift across `1_base_unsteered`, `2_prompt_only`, `3_prompt_plus_pad`, and `4_full_aura_with_safety_memory_calibration`.
+2. **Structured Multi-Message Segmentation (`src/engine/sanitizer.py`):**
+   - Added `sanitize_logical_bubbles()` supporting LLM structured `{"messages": [...]}` JSON arrays with per-bubble syntax-aware calibration.
+3. **Resilient LLM Adapters (`src/llm/client.py`):**
+   - Added exponential-backoff retries (`_with_retry`) on transient `429`/`5xx`/network timeouts and normalized `LLMProviderError` exceptions.
+4. **API Security, Rate Limiting & Observability (`src/api/security.py`, `src/observability/telemetry.py`, `src/api/main.py`):**
+   - Added optional `AURA_API_KEY` Bearer/header authentication, sliding-window per-IP rate limiting (`AURA_RATE_LIMIT_RPM`), `X-Request-ID` + `X-Process-Time-Ms` headers, structured JSON logging, and `GET /api/metrics`.
+5. **Concurrent Session Safety, Idempotency & Data Governance (`src/memory/session_store.py`):**
+   - Enabled SQLite WAL mode + `busy_timeout`, added session `version` optimistic tracking, `idempotency_key` response deduplication on `POST /api/chat`, and separated `response_quality` (`task_correctness`, `emotional_alignment`, `naturalness`, `safety`) metadata on dataset exports.
+6. **Developer SDKs & Docker Deployment (`sdk/`, `Dockerfile`, `docker-compose.yml`):**
+   - Built official Python (`AuraClient`, `AsyncAuraClient`) and JavaScript/ESM (`AuraClient` with SSE `chatStream`) SDKs plus production `Dockerfile` and `docker-compose.yml`.

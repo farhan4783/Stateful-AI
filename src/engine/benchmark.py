@@ -237,6 +237,74 @@ class AuraBenchmarkRunner:
                 "cases": results,
             }
 
+    async def run_ablation(self, provider: str = "demo", model: str | None = None) -> dict[str, Any]:
+        """Compare 4 configurations across all benchmark scenarios to measure component lift."""
+        full_report = await self.run(provider=provider, model=model)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "ablation.db"
+            pipeline = AffectivePipeline(
+                store=SessionStore(db_path=db_path),
+                episodic=EpisodicMemoryStore(db_path=db_path),
+            )
+            from src.llm.client import LLMConfig
+
+            llm_cfg = LLMConfig.from_env_and_overrides(provider=provider, model=model)
+            base_scores: list[float] = []
+            prompt_only_scores: list[float] = []
+            prompt_pad_scores: list[float] = []
+
+            for case in BENCHMARK_CASES:
+                msg = case.turns[-1]["message"]
+                cmp_res = await pipeline.compare_turn(msg, provider=provider, model=model)
+                base_scores.append(cmp_res["baseline"]["evaluation"]["overall_score"])
+
+                stim = pipeline.classifier.classify_heuristic(msg)
+                base_state = pipeline.state_machine.initial_state()
+                raw_prompt_only = await pipeline.llm.generate(
+                    system_prompt=pipeline.prompt_builder.build_system_prompt(base_state, stim),
+                    messages=[{"role": "user", "content": msg}],
+                    config=llm_cfg,
+                    state=base_state,
+                    stimulus=stim,
+                )
+                prompt_only_scores.append(
+                    pipeline.evaluator.evaluate(raw_prompt_only, base_state, stim).overall_score
+                )
+
+                evolved_state = pipeline.state_machine.step(base_state, stim)
+                raw_pad = await pipeline.llm.generate(
+                    system_prompt=pipeline.prompt_builder.build_system_prompt(evolved_state, stim),
+                    messages=[{"role": "user", "content": msg}],
+                    config=llm_cfg,
+                    state=evolved_state,
+                    stimulus=stim,
+                )
+                prompt_pad_scores.append(
+                    pipeline.evaluator.evaluate(raw_pad, evolved_state, stim).overall_score
+                )
+
+        n = max(len(BENCHMARK_CASES), 1)
+        avg_base = round(sum(base_scores) / n, 3)
+        avg_po = round(sum(prompt_only_scores) / n, 3)
+        avg_pp = round(sum(prompt_pad_scores) / n, 3)
+        avg_full = full_report["overall_aura_score"]
+
+        return {
+            "total_cases": full_report["total_cases"],
+            "configurations": {
+                "1_base_unsteered": avg_base,
+                "2_prompt_only": avg_po,
+                "3_prompt_plus_pad": avg_pp,
+                "4_full_aura_with_safety_memory_calibration": avg_full,
+            },
+            "lift_vs_baseline": {
+                "prompt_only": round(avg_po - avg_base, 3),
+                "prompt_plus_pad": round(avg_pp - avg_base, 3),
+                "full_aura": round(avg_full - avg_base, 3),
+            },
+            "full_report": full_report,
+        }
+
     @staticmethod
     def _score_case(case: BenchmarkCase, outputs: list[Any]) -> tuple[float, list[str]]:
         exp = case.expected

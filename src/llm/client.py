@@ -5,13 +5,25 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass
-from typing import AsyncIterator
+from typing import AsyncIterator, Awaitable, Callable, TypeVar
 
 import httpx
 
 from src.config import get_setting
 from src.engine.state_machine import AffectiveState, Stimulus
 from src.llm.smart_responder import generate_smart_demo_reply
+from src.observability.telemetry import metrics
+
+T = TypeVar("T")
+
+
+class LLMProviderError(RuntimeError):
+    """Normalized exception across Gemini, OpenAI, Anthropic, and Ollama adapters."""
+
+    def __init__(self, provider: str, message: str, status_code: int | None = None) -> None:
+        self.provider = provider
+        self.status_code = status_code
+        super().__init__(f"[{provider}] {message}")
 
 
 @dataclass
@@ -69,7 +81,34 @@ class LLMConfig:
 
 
 class UnifiedLLMClient:
-    """Async adapter across frontier LLM APIs and built-in expressive Demo responder."""
+    """Async adapter with exponential-backoff retries and normalized errors across LLM providers."""
+
+    RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
+
+    async def _with_retry(
+        self,
+        provider: str,
+        op: Callable[[], Awaitable[T]],
+        max_attempts: int = 3,
+    ) -> T:
+        last_exc: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                return await op()
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                last_exc = exc
+                if status not in self.RETRYABLE_STATUSES or attempt == max_attempts:
+                    raise LLMProviderError(
+                        provider, f"HTTP {status}: {exc.response.text[:240]}", status_code=status
+                    ) from exc
+            except (httpx.TimeoutException, httpx.ConnectError) as exc:
+                last_exc = exc
+                if attempt == max_attempts:
+                    raise LLMProviderError(provider, f"Network/timeout error: {exc}") from exc
+            metrics.record_retry()
+            await asyncio.sleep(0.35 * (2 ** (attempt - 1)))
+        raise LLMProviderError(provider, f"Failed after retries: {last_exc}")
 
     async def generate(
         self,
@@ -82,13 +121,13 @@ class UnifiedLLMClient:
     ) -> str:
         provider = config.provider.lower()
         if provider == "gemini":
-            return await self._call_gemini(system_prompt, messages, config)
+            return await self._with_retry("gemini", lambda: self._call_gemini(system_prompt, messages, config))
         if provider == "openai":
-            return await self._call_openai(system_prompt, messages, config)
+            return await self._with_retry("openai", lambda: self._call_openai(system_prompt, messages, config))
         if provider == "anthropic":
-            return await self._call_anthropic(system_prompt, messages, config)
+            return await self._with_retry("anthropic", lambda: self._call_anthropic(system_prompt, messages, config))
         if provider == "ollama":
-            return await self._call_ollama(system_prompt, messages, config)
+            return await self._with_retry("ollama", lambda: self._call_ollama(system_prompt, messages, config))
         return self._demo_response(messages, state, stimulus, memories)
 
     async def stream_generate(

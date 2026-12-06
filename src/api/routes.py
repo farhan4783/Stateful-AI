@@ -16,6 +16,7 @@ from src.engine.sanitizer import OutputSanitizer
 from src.engine.state_machine import AffectiveState
 from src.memory.episodic import EpisodicMemoryStore
 from src.memory.session_store import SessionStore
+from src.observability.telemetry import metrics
 
 router = APIRouter(prefix="/api", tags=["affective"])
 
@@ -47,6 +48,7 @@ class ChatRequest(BaseModel):
     emoji_intensity: Literal["low", "normal", "expressive"] = "normal"
     double_text: bool = False
     studio_override: dict[str, Any] | None = None
+    idempotency_key: str | None = None
 
 
 class MemoryUpdateRequest(BaseModel):
@@ -99,7 +101,12 @@ class PluginSanitizeRequest(BaseModel):
 
 @router.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "affective-ai", "version": "0.4.0"}
+    return {"status": "ok", "service": "affective-ai", "version": "0.5.0"}
+
+
+@router.get("/metrics")
+async def get_metrics() -> dict[str, Any]:
+    return metrics.snapshot()
 
 
 @router.post("/benchmark/run")
@@ -108,6 +115,14 @@ async def run_benchmark(req: BenchmarkRequest | None = None) -> dict[str, Any]:
     provider = req.provider if req else "demo"
     model = req.model if req else None
     return await runner.run(provider=provider, model=model)
+
+
+@router.post("/benchmark/ablation")
+async def run_ablation_benchmark(req: BenchmarkRequest | None = None) -> dict[str, Any]:
+    runner = AuraBenchmarkRunner()
+    provider = req.provider if req else "demo"
+    model = req.model if req else None
+    return await runner.run_ablation(provider=provider, model=model)
 
 
 @router.get("/analytics")
@@ -253,6 +268,11 @@ async def delete_memory(memory_id: int) -> dict[str, bool]:
 @router.post("/chat")
 async def chat(req: ChatRequest) -> dict[str, Any]:
     pipeline = get_pipeline()
+    if req.idempotency_key:
+        cached = pipeline.store.get_idempotent_response(req.idempotency_key)
+        if cached is not None:
+            return cached
+
     try:
         result = await pipeline.process_turn(
             user_message=req.message,
@@ -271,7 +291,7 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"LLM pipeline error: {exc}") from exc
 
-    return {
+    payload = {
         "session_id": result.session_id,
         "message_id": result.message_id,
         "reply": result.reply,
@@ -291,6 +311,9 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
         "provider": result.provider,
         "model": result.model,
     }
+    if req.idempotency_key:
+        pipeline.store.save_idempotent_response(req.idempotency_key, payload)
+    return payload
 
 
 @router.post("/compare")

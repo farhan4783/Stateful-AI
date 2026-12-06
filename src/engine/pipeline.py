@@ -18,6 +18,7 @@ from src.engine.state_machine import AffectiveState, AffectiveStateMachine, Pers
 from src.llm.client import LLMConfig, UnifiedLLMClient
 from src.memory.episodic import EpisodicMemoryStore
 from src.memory.session_store import SessionStore
+from src.observability.telemetry import log_structured, metrics
 
 
 @dataclass
@@ -170,19 +171,15 @@ class AffectivePipeline:
         stimulus: Stimulus = ctx["stimulus"]
         safety: SafetyDecision = ctx["safety"]
 
-        # Safety Gate output check -> Syntax-aware expression calibration
+        # Safety Gate output check -> Syntax-aware expression calibration + logical bubble segmentation
         safe_reply = self.safety_gate.validate_output(raw_reply, safety)
-        sanitized_reply = self.sanitizer.sanitize(
+        sanitized_reply, bubbles = self.sanitizer.sanitize_logical_bubbles(
             safe_reply,
             next_state,
             stimulus,
             emoji_intensity=ctx["emoji_intensity"],
             studio=next_state.persona_studio,
-        )
-        bubbles = (
-            self.sanitizer.split_double_text(sanitized_reply, next_state, stimulus)
-            if ctx.get("double_text", False)
-            else [sanitized_reply]
+            double_text=ctx.get("double_text", False),
         )
         evaluation = self.evaluator.evaluate(
             sanitized_reply,
@@ -190,6 +187,23 @@ class AffectivePipeline:
             stimulus,
             emoji_intensity=ctx["emoji_intensity"],
         ).to_dict()
+
+        est_tokens = len(ctx["user_message"].split()) + len(sanitized_reply.split())
+        metrics.record_turn(
+            provider=ctx["llm_cfg"].provider,
+            intent=stimulus.intent,
+            estimated_tokens=est_tokens,
+            safety_level=safety.level,
+        )
+        log_structured(
+            "aura.turn.completed",
+            session_id=ctx["sid"],
+            provider=ctx["llm_cfg"].provider,
+            intent=stimulus.intent,
+            archetype=next_state.archetype_key,
+            eval_score=evaluation["overall_score"],
+            safety_level=safety.level,
+        )
 
         new_title = None
         if ctx["current_state"].turn_count == 0 and ctx["session"]["title"] == "New Chat":

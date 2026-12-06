@@ -1,0 +1,14 @@
+services:
+  aura:
+    build: .
+    container_name: aura-affective-middleware
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - aura_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  aura_data:

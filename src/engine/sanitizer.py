@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Iterable
 
@@ -134,6 +135,53 @@ class OutputSanitizer:
         for idx, original in enumerate(placeholders):
             text = text.replace(f"__AURA_SPAN_{idx}__", original)
         return text
+
+    def sanitize_logical_bubbles(
+        self,
+        raw_text: str,
+        state: AffectiveState,
+        stimulus: Stimulus,
+        emoji_intensity: str = "normal",
+        studio: PersonaStudioConfig | None = None,
+        double_text: bool = False,
+    ) -> tuple[str, list[str]]:
+        """Support structured JSON {"messages": [...]} output or punctuation-aware double-texting."""
+        stripped = raw_text.strip()
+        if stripped.startswith("{") and '"messages"' in stripped:
+            try:
+                payload = json.loads(stripped)
+                msgs = payload.get("messages")
+                if isinstance(msgs, list) and all(isinstance(x, str) for x in msgs) and msgs:
+                    calibrated = [
+                        self.sanitize(
+                            m,
+                            state,
+                            stimulus,
+                            emoji_intensity=emoji_intensity,
+                            studio=studio,
+                        )
+                        for m in msgs
+                        if m.strip()
+                    ]
+                    if calibrated:
+                        combined = " ".join(calibrated)
+                        return combined, calibrated if double_text else [combined]
+            except Exception:
+                pass
+
+        sanitized = self.sanitize(
+            raw_text,
+            state,
+            stimulus,
+            emoji_intensity=emoji_intensity,
+            studio=studio,
+        )
+        bubbles = (
+            self.split_double_text(sanitized, state, stimulus)
+            if double_text
+            else [sanitized]
+        )
+        return sanitized, bubbles
 
     @staticmethod
     def split_double_text(
