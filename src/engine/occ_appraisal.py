@@ -15,6 +15,8 @@ class OCCAppraisal:
     focus: str  # event | agent | object
     desirability: float  # -1.0 .. +1.0
     praiseworthiness: float  # -1.0 .. +1.0
+    appealingness: float  # -1.0 .. +1.0
+    expectancy_confirmed: str  # confirmed | disconfirmed | neutral
     explanation: str
 
     def to_dict(self) -> dict[str, object]:
@@ -23,32 +25,90 @@ class OCCAppraisal:
             "focus": self.focus,
             "desirability": round(self.desirability, 3),
             "praiseworthiness": round(self.praiseworthiness, 3),
+            "appealingness": round(self.appealingness, 3),
+            "expectancy_confirmed": self.expectancy_confirmed,
             "explanation": self.explanation,
         }
 
 
 class OCCAppraiser:
-    """Derives structured OCC emotion labels from user stimulus and resulting PAD vector."""
+    """Derives structured OCC emotion labels from user stimulus, reason, and PAD transitions."""
 
-    def appraise(self, stimulus: Stimulus, pad: PADVector, previous_pad: PADVector | None = None) -> OCCAppraisal:
+    def appraise(
+        self,
+        stimulus: Stimulus,
+        pad: PADVector,
+        previous_pad: PADVector | None = None,
+    ) -> OCCAppraisal:
         if stimulus.is_crisis:
             return OCCAppraisal(
                 emotion="Compassion / Care",
                 focus="event",
                 desirability=-1.0,
                 praiseworthiness=0.0,
+                appealingness=0.0,
+                expectancy_confirmed="neutral",
                 explanation="Crisis signal triggered grounded safety care.",
             )
 
         intent = stimulus.intent
+        reason_lower = (stimulus.reason or "").lower()
         p_shift = pad.pleasure - (previous_pad.pleasure if previous_pad else pad.pleasure)
+
+        if "accomplishment" in reason_lower:
+            return OCCAppraisal(
+                emotion="Satisfaction / Pity",
+                focus="event",
+                desirability=0.45,
+                praiseworthiness=0.80,
+                appealingness=0.30,
+                expectancy_confirmed="confirmed",
+                explanation="User achieved a meaningful goal despite physical/mental exhaustion.",
+            )
+
+        if "disappointment" in reason_lower:
+            return OCCAppraisal(
+                emotion="Disappointment / Pity",
+                focus="event",
+                desirability=-0.55,
+                praiseworthiness=0.70,
+                appealingness=0.10,
+                expectancy_confirmed="disconfirmed",
+                explanation="Goal accomplished, but external recognition fell short of expectations.",
+            )
+
+        if "sarcastic" in reason_lower:
+            return OCCAppraisal(
+                emotion="Resentment / Pity",
+                focus="event",
+                desirability=-0.65,
+                praiseworthiness=-0.20,
+                appealingness=-0.40,
+                expectancy_confirmed="disconfirmed",
+                explanation="Unexpected frustrating setback expressed through irony.",
+            )
+
+        if "relief" in reason_lower or (
+            p_shift > 0.2 and previous_pad is not None and previous_pad.pleasure < 0.0
+        ):
+            return OCCAppraisal(
+                emotion="Relief",
+                focus="event",
+                desirability=0.65,
+                praiseworthiness=0.25,
+                appealingness=0.40,
+                expectancy_confirmed="disconfirmed",
+                explanation="Negative tension eased as situation improved.",
+            )
 
         if intent == "hype":
             return OCCAppraisal(
                 emotion="Happy-for / Joy",
                 focus="event",
-                desirability=0.9,
-                praiseworthiness=0.7,
+                desirability=0.92,
+                praiseworthiness=0.75,
+                appealingness=0.80,
+                expectancy_confirmed="confirmed",
                 explanation="Desirable milestone or win for the user.",
             )
 
@@ -56,60 +116,63 @@ class OCCAppraiser:
             return OCCAppraisal(
                 emotion="Pity / Solidarity",
                 focus="event",
-                desirability=-0.7,
-                praiseworthiness=0.2,
+                desirability=-0.72,
+                praiseworthiness=0.20,
+                appealingness=-0.20,
+                expectancy_confirmed="disconfirmed",
                 explanation="Undesirable hardship experienced by the user; offering warmth.",
             )
 
         if intent == "hostile":
             return OCCAppraisal(
-                emotion="Reproach / Irritation",
+                emotion="Reproach / Anger",
                 focus="agent",
-                desirability=-0.6,
-                praiseworthiness=-0.85,
-                explanation="Blameworthy hostility directed at the agent; setting boundaries.",
+                desirability=-0.65,
+                praiseworthiness=-0.88,
+                appealingness=-0.70,
+                expectancy_confirmed="disconfirmed",
+                explanation="Blameworthy hostility directed at the agent; maintaining boundaries.",
             )
 
         if intent == "praise":
             return OCCAppraisal(
-                emotion="Gratitude / Pride",
+                emotion="Gratitude / Admiration",
                 focus="agent",
-                desirability=0.75,
-                praiseworthiness=0.8,
+                desirability=0.78,
+                praiseworthiness=0.85,
+                appealingness=0.75,
+                expectancy_confirmed="confirmed",
                 explanation="Praiseworthy positive feedback and warm rapport.",
             )
 
         if intent == "banter":
             return OCCAppraisal(
-                emotion="Amusement / Playful Wit",
+                emotion="Liking / Amusement",
                 focus="object",
                 desirability=0.55,
                 praiseworthiness=0.35,
-                explanation="Lighthearted teasing or absurd framing appreciated.",
+                appealingness=0.75,
+                expectancy_confirmed="neutral",
+                explanation="Lighthearted teasing or playful framing appreciated.",
             )
 
         if intent == "serious":
             return OCCAppraisal(
                 emotion="Focused Interest",
                 focus="object",
-                desirability=0.2,
-                praiseworthiness=0.3,
+                desirability=0.25,
+                praiseworthiness=0.35,
+                appealingness=0.50,
+                expectancy_confirmed="neutral",
                 explanation="Task-focused inquiry requiring clarity over banter.",
-            )
-
-        if p_shift > 0.2 and previous_pad and previous_pad.pleasure < 0.0:
-            return OCCAppraisal(
-                emotion="Relief",
-                focus="event",
-                desirability=0.5,
-                praiseworthiness=0.2,
-                explanation="Tension easing back toward positive equilibrium.",
             )
 
         return OCCAppraisal(
             emotion="Contentment / Curiosity",
             focus="event",
-            desirability=0.3,
-            praiseworthiness=0.2,
+            desirability=0.30,
+            praiseworthiness=0.20,
+            appealingness=0.35,
+            expectancy_confirmed="neutral",
             explanation="Steady conversational flow.",
         )

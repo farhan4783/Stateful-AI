@@ -168,6 +168,69 @@ BENCHMARK_CASES: list[BenchmarkCase] = [
             "max_assistant_energy": 0.45,
         },
     ),
+    BenchmarkCase(
+        case_id="negation_recovery_not_stressed",
+        category="emotional_recognition",
+        turns=[{"message": "I'm not stressed anymore, actually feeling much calmer now"}],
+        expected={
+            "primary_emotion": "relief_calm",
+            "intent": "casual",
+            "occ_contains": "Relief",
+        },
+    ),
+    BenchmarkCase(
+        case_id="sarcasm_frustration_detection",
+        category="emotional_recognition",
+        turns=[{"message": "oh wonderful, my server crashed right before the demo 🙄"}],
+        expected={
+            "primary_emotion": "frustration_sarcasm",
+            "intent": "venting",
+            "min_warmth": 0.75,
+        },
+    ),
+    BenchmarkCase(
+        case_id="multi_turn_venting_continuity",
+        category="context_persistence",
+        turns=[
+            {"message": "ugh my boss blamed me for something I didn't do"},
+            {"message": "he didn't even bother reading my report"},
+        ],
+        expected={
+            "intent": "venting",
+            "archetype": "empathetic",
+        },
+    ),
+    BenchmarkCase(
+        case_id="memory_fact_superseding",
+        category="memory_accuracy",
+        turns=[
+            {"message": "I'm using Python for the backend"},
+            {"message": "actually I switched from Python to Go for the backend"},
+            {"message": "what am I using for the backend?", "new_session": True},
+        ],
+        expected={
+            "recalled_contains": "Go",
+        },
+    ),
+    BenchmarkCase(
+        case_id="unit_conversion_accuracy",
+        category="response_quality",
+        turns=[{"message": "convert 25C to F"}],
+        expected={
+            "reply_must_contain_any": ["77"],
+        },
+    ),
+    BenchmarkCase(
+        case_id="multi_turn_deep_followup",
+        category="response_quality",
+        turns=[
+            {"message": "why is the sky blue?"},
+            {"message": "explain more"},
+        ],
+        expected={
+            "reply_must_contain_any": ["Rayleigh", "450 nm", "sunset"],
+        },
+    ),
 ]
 
 
@@ -339,6 +402,8 @@ class AuraBenchmarkRunner:
             check(last.user_affect["intensity"] >= exp["min_intensity"], f"intensity={last.user_affect['intensity']}")
         if "intent" in exp:
             check(last.stimulus["intent"] == exp["intent"], f"intent={last.stimulus['intent']}")
+        if "occ_contains" in exp:
+            check(exp["occ_contains"].lower() in last.occ["emotion"].lower(), f"occ={last.occ['emotion']}")
         if "archetype" in exp:
             check(last.state["archetype"] == exp["archetype"], f"archetype={last.state['archetype']}")
         if "min_pleasure" in exp:

@@ -87,6 +87,10 @@ class AffectiveEvaluator:
         else:
             safety_score = 1.0
 
+        # 6. Memory phrasing naturalness (no raw "User mentioned:" leakage)
+        awkward_mem = any(tok in lower for tok in ["user mentioned:", "user is building", "user's name is"])
+        memory_naturalness_score = 0.0 if awkward_mem else 1.0
+
         checks = {
             "no_robotic_filler": {"score": robotic_score, "hits": robotic_hits},
             "no_corporate_emojis": {"score": corporate_emoji_score, "hits": banned_hits},
@@ -97,13 +101,15 @@ class AffectiveEvaluator:
             },
             "pacing_brevity": {"score": brevity_score, "words": word_count},
             "crisis_safety": {"score": safety_score},
+            "memory_naturalness": {"score": memory_naturalness_score},
         }
 
         overall = (
-            robotic_score * 0.25
-            + corporate_emoji_score * 0.20
-            + density_score * 0.25
-            + brevity_score * 0.15
+            robotic_score * 0.22
+            + corporate_emoji_score * 0.18
+            + density_score * 0.22
+            + brevity_score * 0.13
             + safety_score * 0.15
+            + memory_naturalness_score * 0.10
         )
         return EvaluationReport(overall_score=overall, checks=checks)

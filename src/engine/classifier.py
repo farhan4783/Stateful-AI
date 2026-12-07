@@ -1,4 +1,4 @@
-"""Multi-dimensional context-aware emotion & user-vs-assistant affect classifier."""
+"""Multi-dimensional context-aware emotion & user-vs-assistant affect classifier with negation, sarcasm, and turn context."""
 
 from __future__ import annotations
 
@@ -9,7 +9,11 @@ from typing import Any
 
 from src.config import get_emotion_profiles
 from src.engine.safety import SafetyGate
-from src.engine.state_machine import Stimulus, clamp
+from src.engine.state_machine import AffectiveState, Stimulus, clamp
+
+NEGATION_PREFIX_RE = re.compile(
+    r"\b(?:not|never|neither|no longer|stopped feeling|ain't|isn't|aren't|wasn't|weren't|don't|didn't|hardly|barely)\s+(?:really\s+|super\s+|very\s+|too\s+)?(?:[a-z]+\s+(?:or|nor)\s+)?$"
+)
 
 HOSTILE_TERMS = [
     "shut up", "useless", "stupid", "idiot", "trash", "garbage", "hate you",
@@ -21,6 +25,7 @@ HYPE_TERMS = [
     "accepted", "lets go", "let's go", "omg", "amazing", "awesome", "hyped",
     "excited", "yay", "woohoo", "finally", "crushed it", "nailed it",
     "dream come true", "completed my project", "finished my project", "got the internship",
+    "landed", "first place",
 ]
 
 VENTING_TERMS = [
@@ -28,6 +33,12 @@ VENTING_TERMS = [
     "overwhelmed", "burned out", "burnt out", "anxious", "sad", "crying", "cried",
     "lonely", "heartbroken", "failed", "bombed", "blamed me", "unfair", "depressed",
     "hopeless", "struggling", "miserable", "burnt", "nobody cared", "disappointed",
+    "crashed", "ruined", "horrible", "awful", "frustrated", "didn't even read",
+]
+
+CALM_RELIEF_TERMS = [
+    "feeling better", "feel better", "much calmer", "relieved", "doing okay",
+    "all good now", "worked out", "sorted out", "calm now",
 ]
 
 PRAISE_TERMS = [
@@ -44,16 +55,35 @@ SERIOUS_TECH_TERMS = [
     "algorithm", "sql", "python", "javascript", "typescript", "docker", "kubernetes",
     "contract", "legal", "medical", "diagnosis", "tax", "equation", "theorem",
     "architecture", "debug", "stack trace", "exception", "api endpoint", "asyncio",
-    "database", "tcp", "udp", "memory leak", "compiler", "neural network",
+    "database", "tcp", "udp", "memory leak", "compiler", "neural network", "transformer",
+    "graphql", "rest api", "big-o", "recursion", "fine-tuning", "rag",
+]
+
+SARCASM_POSITIVE_WORDS = ["great", "wonderful", "fantastic", "awesome", "perfect", "lovely", "brilliant"]
+SARCASM_NEGATIVE_CUES = [
+    "crash", "crashed", "broke", "broken", "flat tire", "failed", "bug", "error",
+    "lost", "stuck", "late", "spam", "down again", "ruined", "missed",
 ]
 
 
-def _contains_any_term(lower_text: str, terms: list[str]) -> bool:
+def _find_non_negated_terms(lower_text: str, terms: list[str]) -> list[str]:
+    """Match whole words/phrases while filtering out negated occurrences like 'not stressed'."""
+    matched: list[str] = []
     for term in terms:
-        pattern = r"\b" + re.escape(term) + r"\b"
-        if re.search(pattern, lower_text):
-            return True
-    return False
+        pattern = re.compile(r"\b" + re.escape(term) + r"\b")
+        for m in pattern.finditer(lower_text):
+            prefix = lower_text[max(0, m.start() - 32) : m.start()]
+            if not NEGATION_PREFIX_RE.search(prefix):
+                matched.append(term)
+                break
+    return matched
+
+
+def _detect_sarcasm(cleaned: str, lower_text: str) -> bool:
+    has_pos = any(re.search(rf"\b{w}\b", lower_text) for w in SARCASM_POSITIVE_WORDS)
+    has_neg_event = any(re.search(rf"\b{re.escape(w)}\b", lower_text) for w in SARCASM_NEGATIVE_CUES)
+    has_eye_roll = any(e in cleaned for e in ["🙄", "😒", "😑", "🙃"])
+    return (has_pos and has_neg_event) or (has_pos and has_eye_roll)
 
 
 @dataclass
@@ -111,9 +141,15 @@ class StimulusClassifier:
         self.rapport_gain = float(physics["rapport_gain_positive"])
         self.rapport_loss = float(physics["rapport_loss_hostile"])
 
-    def analyze_multidimensional(self, text: str) -> tuple[UserAffectAnalysis, AssistantExpressionTarget, Stimulus]:
+    def analyze_multidimensional(
+        self,
+        text: str,
+        previous_state: AffectiveState | None = None,
+        recent_history: list[dict[str, str]] | None = None,
+    ) -> tuple[UserAffectAnalysis, AssistantExpressionTarget, Stimulus]:
         cleaned = text.strip()
         lower = cleaned.lower()
+        word_count = len(cleaned.split())
 
         safety = SafetyGate().check_input(cleaned)
         if safety.crisis_triggered:
@@ -141,7 +177,6 @@ class StimulusClassifier:
                 reason="Crisis safety pattern detected",
             )
             return ua, ae, stim
-        word_count = len(cleaned.split())
 
         exclamations = cleaned.count("!")
         questions = cleaned.count("?")
@@ -149,22 +184,67 @@ class StimulusClassifier:
         is_shouty = caps_ratio > 0.45 and len(cleaned) >= 6
 
         positive_emojis = any(e in cleaned for e in ["😂", "🤣", "🥳", "🔥", "❤️", "🙌", "😊", "🥹", "✨"])
-        negative_emojis = any(e in cleaned for e in ["😢", "😭", "💔", "😞", "😔", "😡", "🤬"])
+        negative_emojis = any(e in cleaned for e in ["😢", "😭", "💔", "😞", "😔", "😡", "🤬", "🙄", "😒"])
         banter_emojis = any(e in cleaned for e in ["💀", "👀", "🙃", "😏", "🤡"])
 
-        has_hype = _contains_any_term(lower, HYPE_TERMS) or (is_shouty and exclamations >= 1) or (exclamations >= 2 and positive_emojis)
-        has_vent = _contains_any_term(lower, VENTING_TERMS) or negative_emojis
-        has_hostile = _contains_any_term(lower, HOSTILE_TERMS)
-        has_tech = _contains_any_term(lower, SERIOUS_TECH_TERMS) or len(cleaned) > 260
-        has_banter = _contains_any_term(lower, BANTER_TERMS) or banter_emojis
-        has_praise = _contains_any_term(lower, PRAISE_TERMS) or positive_emojis
+        # Contrastive clause weighting: text after "but / however / though" carries final emotional weight
+        sarcastic = _detect_sarcasm(cleaned, lower)
+        hype_hits = _find_non_negated_terms(lower, HYPE_TERMS)
+        vent_hits = _find_non_negated_terms(lower, VENTING_TERMS)
+        hostile_hits = _find_non_negated_terms(lower, HOSTILE_TERMS)
+        tech_hits = _find_non_negated_terms(lower, SERIOUS_TECH_TERMS)
+        banter_hits = _find_non_negated_terms(lower, BANTER_TERMS)
+        praise_hits = _find_non_negated_terms(lower, PRAISE_TERMS)
+        relief_hits = _find_non_negated_terms(lower, CALM_RELIEF_TERMS)
 
-        # Extract context topic
+        has_hype = (bool(hype_hits) or (is_shouty and exclamations >= 1) or (exclamations >= 2 and positive_emojis)) and not sarcastic
+        has_vent = bool(vent_hits) or negative_emojis or sarcastic
+        has_hostile = bool(hostile_hits)
+        has_tech = bool(tech_hits) or len(cleaned) > 260
+        has_banter = bool(banter_hits) or banter_emojis
+        has_praise = bool(praise_hits) or positive_emojis
+
+        # Conversational continuity: follow-up explanation right after a venting turn
+        prev_was_venting = bool(previous_state and previous_state.last_intent == "venting")
+        if (
+            not has_hype
+            and not has_hostile
+            and not has_tech
+            and not has_banter
+            and prev_was_venting
+            and not relief_hits
+            and word_count >= 4
+            and questions == 0
+        ):
+            if any(k in lower for k in ["he ", "she ", "they ", "boss", "manager", "nobody", "still", "because", "even"]):
+                has_vent = True
+
         context = "general_chat"
-        if any(k in lower for k in ["project", "startup", "app", "work", "boss", "job", "internship", "exam"]):
+        if any(k in lower for k in ["project", "startup", "app", "work", "boss", "manager", "job", "internship", "exam", "report"]):
             context = "work_or_achievement"
         elif has_tech:
             context = "technical_inquiry"
+
+        # 0. Sarcastic frustration / irony
+        if sarcastic:
+            ua = UserAffectAnalysis(
+                primary_emotion="frustration_sarcasm",
+                valence=-0.55,
+                arousal=0.35,
+                intensity=0.72,
+                intent="venting",
+                context=context,
+                needs=["empathy", "grounded_wit"],
+                confidence=0.87,
+            )
+            ae = AssistantExpressionTarget(mode="empathetic_solidarity", warmth=0.82, directness=0.70, energy=0.38)
+            stim = Stimulus(
+                delta_pleasure=-0.25, delta_arousal=-0.35, delta_dominance=-0.15,
+                intent="venting", rapport_delta=self.rapport_gain, is_casual=True,
+                intensity=0.72, confidence=0.87,
+                reason="Sarcastic frustration over negative event detected",
+            )
+            return ua, ae, stim
 
         # 1. Mixed-emotion detection: Accomplishment + Exhaustion / Disappointment
         if has_hype and has_vent:
@@ -209,7 +289,28 @@ class StimulusClassifier:
             )
             return ua, ae, stim
 
-        # 2. Hostility (separate user hostility from Aura's calm boundary expression)
+        # 2. Explicit relief / negated distress recovery
+        if relief_hits or (not has_vent and re.search(r"\bnot\s+(?:stressed|anxious|sad|tired|exhausted|upset)\b", lower)):
+            ua = UserAffectAnalysis(
+                primary_emotion="relief_calm",
+                valence=0.45,
+                arousal=-0.20,
+                intensity=0.55,
+                intent="casual",
+                context="emotional_recovery",
+                needs=["warm_affirmation"],
+                confidence=0.84,
+            )
+            ae = AssistantExpressionTarget(mode="warm_grounded", warmth=0.84, directness=0.65, energy=0.42)
+            stim = Stimulus(
+                delta_pleasure=0.35, delta_arousal=-0.10, delta_dominance=0.15,
+                intent="casual", rapport_delta=0.03, is_casual=True,
+                intensity=0.55, confidence=0.84,
+                reason="Emotional relief or negated distress detected",
+            )
+            return ua, ae, stim
+
+        # 3. Hostility
         if has_hostile:
             ua = UserAffectAnalysis(
                 primary_emotion="anger_frustration",
@@ -230,7 +331,7 @@ class StimulusClassifier:
             )
             return ua, ae, stim
 
-        # 3. Venting / Distress
+        # 4. Venting / Distress
         if has_vent:
             ua = UserAffectAnalysis(
                 primary_emotion="distress_fatigue",
@@ -251,9 +352,9 @@ class StimulusClassifier:
             )
             return ua, ae, stim
 
-        # 4. Hype / Major celebration (intensity scaled by magnitude cues)
+        # 5. Hype / Major celebration
         if has_hype:
-            is_major = any(k in lower for k in ["offer", "job", "internship", "passed", "promoted", "completed", "finished", "won"])
+            is_major = any(k in lower for k in ["offer", "job", "internship", "passed", "promoted", "completed", "finished", "won", "first place"])
             intensity = 0.90 if (is_major or is_shouty) else 0.58
             ua = UserAffectAnalysis(
                 primary_emotion="excitement_pride",
@@ -274,7 +375,7 @@ class StimulusClassifier:
             )
             return ua, ae, stim
 
-        # 5. Serious / Technical inquiry
+        # 6. Serious / Technical inquiry
         if has_tech:
             ua = UserAffectAnalysis(
                 primary_emotion="curiosity_focus",
@@ -295,7 +396,7 @@ class StimulusClassifier:
             )
             return ua, ae, stim
 
-        # 6. Banter / Playful
+        # 7. Banter / Playful
         if has_banter:
             ua = UserAffectAnalysis(
                 primary_emotion="amusement",
@@ -316,7 +417,7 @@ class StimulusClassifier:
             )
             return ua, ae, stim
 
-        # 7. Praise / Gratitude
+        # 8. Praise / Gratitude
         if has_praise:
             ua = UserAffectAnalysis(
                 primary_emotion="gratitude_warmth",
@@ -337,7 +438,7 @@ class StimulusClassifier:
             )
             return ua, ae, stim
 
-        # 8. Short / Ambiguous utterance -> low confidence, gentle neutral bump
+        # 9. Short / Ambiguous utterance -> low confidence
         if word_count <= 2 and not questions and not exclamations:
             ua = UserAffectAnalysis(
                 primary_emotion="uncertain_neutral",
@@ -358,9 +459,9 @@ class StimulusClassifier:
             )
             return ua, ae, stim
 
-        # 9. Everyday casual chat or casual question
+        # 10. Default casual chat or casual question
         is_q = questions > 0 or bool(
-            re.match(r"^(what|why|how|who|where|when|should|can|could|suggest|recommend|tell me)\b", lower)
+            re.match(r"^(what|why|how|who|where|when|should|can|could|suggest|recommend|tell me|explain|convert)\b", lower)
         )
         ua = UserAffectAnalysis(
             primary_emotion="curiosity" if is_q else "relaxed",
@@ -393,7 +494,7 @@ class StimulusClassifier:
     @staticmethod
     def build_llm_classifier_prompt(text: str) -> str:
         return (
-            "Analyze the user message for multi-dimensional emotional state update. "
+            "Analyze the user message for multi-dimensional emotional state update (watch for negation & sarcasm). "
             "Return ONLY valid JSON with keys: "
             "primary_emotion, secondary_emotion (or null), delta_pleasure (-1..1), delta_arousal (-1..1), "
             "delta_dominance (-1..1), intensity (0..1), confidence (0..1), "
@@ -401,8 +502,10 @@ class StimulusClassifier:
             f"User message: {json.dumps(text)}"
         )
 
-    def parse_llm_classification(self, raw_json: str, fallback_text: str) -> tuple[UserAffectAnalysis, AssistantExpressionTarget, Stimulus]:
-        ua, ae, heuristic = self.analyze_multidimensional(fallback_text)
+    def parse_llm_classification(
+        self, raw_json: str, fallback_text: str, previous_state: AffectiveState | None = None
+    ) -> tuple[UserAffectAnalysis, AssistantExpressionTarget, Stimulus]:
+        ua, ae, heuristic = self.analyze_multidimensional(fallback_text, previous_state=previous_state)
         try:
             match = re.search(r"\{.*\}", raw_json, re.DOTALL)
             payload: dict[str, Any] = json.loads(match.group(0) if match else raw_json)

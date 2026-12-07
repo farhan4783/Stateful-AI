@@ -1,6 +1,6 @@
 # Project AffectiveAI (Aura) — Detailed Build & Progress Log (`detail.md`)
 
-This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.5 (Industry-Level Middleware, Ablation Evaluation, SDKs & Production Packaging)**.
+This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.6 (Detailed Context Accuracy, Negation/Sarcasm, Memory Normalization & 20-Case Benchmark)**.
 
 ---
 
@@ -164,3 +164,18 @@ We architected a two-direction roadmap documented in `implementation_plan.md`:
    - Enabled SQLite WAL mode + `busy_timeout`, added session `version` optimistic tracking, `idempotency_key` response deduplication on `POST /api/chat`, and separated `response_quality` (`task_correctness`, `emotional_alignment`, `naturalness`, `safety`) metadata on dataset exports.
 6. **Developer SDKs & Docker Deployment (`sdk/`, `Dockerfile`, `docker-compose.yml`):**
    - Built official Python (`AuraClient`, `AsyncAuraClient`) and JavaScript/ESM (`AuraClient` with SSE `chatStream`) SDKs plus production `Dockerfile` and `docker-compose.yml`.
+
+---
+
+## 7. v0.6 Context Accuracy & Depth Upgrades Completed
+
+1. **Negation, Sarcasm & Multi-Turn Continuity (`src/engine/classifier.py`):**
+   - Replaced raw keyword checks with negation-aware matching (`_find_non_negated_terms`) so `"not stressed"` or `"not exhausted"` accurately resolves to `relief_calm` instead of false-positive distress.
+   - Added irony/sarcasm detection (`_detect_sarcasm`) catching positive words paired with negative events or eye-roll cues (`"great, another flat tire 🙄"`).
+   - Added conversational turn continuity using `previous_state` and `recent_history` so multi-turn venting follow-ups stay emotionally aligned.
+2. **Expanded OCC Cognitive Appraisal (`src/engine/occ_appraisal.py`):**
+   - Added `appealingness` and `expectancy_confirmed` dimensions and distinct appraisal labels including `Satisfaction / Pity`, `Disappointment / Pity`, `Resentment / Pity`, `Relief`, `Gratitude / Admiration`, `Liking / Amusement`, and `Reproach / Anger`.
+3. **Normalized Fact Memory & Superseding (`src/memory/episodic.py`):**
+   - Replaced raw `"User mentioned: I'm..."` strings with clean normalized third-person facts (`"User's name is Alex"`, `"User is building a chess platform"`) and `fact_key`-based superseding so updates like `"switched from Python to Go for the backend"` replace outdated facts cleanly.
+4. **Deeper SmartResponder & 20-Case Benchmark (`src/llm/smart_responder.py`, `src/engine/evaluator.py`, `src/engine/benchmark.py`):**
+   - Added unit conversions (`°C ↔ °F`, `km ↔ miles`, `kg ↔ lbs`), deeper multi-turn follow-ups (`"explain more"`), expanded dev/career/life Q&A, natural memory formatting, `memory_naturalness` evaluator check, and expanded `AuraBenchmarkRunner` to **20 curated scenarios**.

@@ -97,8 +97,15 @@ class AffectivePipeline:
         # 1. Independent Safety Gate (runs BEFORE emotion/persona compilation)
         safety: SafetyDecision = self.safety_gate.check_input(user_message)
 
-        # 2. Multi-dimensional affect classification (user_affect vs assistant_expression)
-        user_affect, assistant_expr, stimulus = await self._classify(user_message, llm_cfg, safety)
+        # 2. Fetch recent conversation context & multi-dimensional affect classification
+        prior_history = self.store.get_history_for_llm(sid, limit=15)
+        user_affect, assistant_expr, stimulus = await self._classify(
+            user_message,
+            llm_cfg,
+            safety,
+            previous_state=current_state,
+            recent_history=prior_history,
+        )
 
         # 3. Memory recall & extraction (respecting memory_enabled privacy control)
         mem_enabled = repaired_studio.memory_enabled
@@ -142,8 +149,7 @@ class AffectivePipeline:
         )
 
         # 6. Prepare in-memory window (persisted atomically on completion)
-        history = self.store.get_history_for_llm(sid, limit=15)
-        history.append({"role": "user", "content": user_message})
+        history = prior_history + [{"role": "user", "content": user_message}]
 
         return {
             "session": session,
@@ -449,9 +455,16 @@ class AffectivePipeline:
         }
 
     async def _classify(
-        self, text: str, llm_cfg: LLMConfig, safety: SafetyDecision
+        self,
+        text: str,
+        llm_cfg: LLMConfig,
+        safety: SafetyDecision,
+        previous_state: AffectiveState | None = None,
+        recent_history: list[dict[str, str]] | None = None,
     ) -> tuple[UserAffectAnalysis, AssistantExpressionTarget, Stimulus]:
-        ua, ae, heuristic = self.classifier.analyze_multidimensional(text)
+        ua, ae, heuristic = self.classifier.analyze_multidimensional(
+            text, previous_state=previous_state, recent_history=recent_history
+        )
         if safety.crisis_triggered or heuristic.is_crisis:
             return ua, ae, heuristic
 
@@ -464,7 +477,7 @@ class AffectivePipeline:
                     messages=[{"role": "user", "content": cls_prompt}],
                     config=llm_cfg,
                 )
-                return self.classifier.parse_llm_classification(raw, text)
+                return self.classifier.parse_llm_classification(raw, text, previous_state=previous_state)
             except Exception:
                 return ua, ae, heuristic
         return ua, ae, heuristic
