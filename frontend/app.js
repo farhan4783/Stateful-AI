@@ -23,6 +23,7 @@ function saveSettings(cfg) {
 
 const el = {
   sessionList: document.getElementById("sessionList"),
+  sessionSearch: document.getElementById("sessionSearch"),
   messagesContainer: document.getElementById("messagesContainer"),
   emptyState: document.getElementById("emptyState"),
   chatForm: document.getElementById("chatForm"),
@@ -30,6 +31,9 @@ const el = {
   sendBtn: document.getElementById("sendBtn"),
   micBtn: document.getElementById("micBtn"),
   voiceToggleBtn: document.getElementById("voiceToggleBtn"),
+  toggleHudBtn: document.getElementById("toggleHudBtn"),
+  telemetryPanel: document.getElementById("telemetryPanel"),
+  toastContainer: document.getElementById("toastContainer"),
   newChatBtn: document.getElementById("newChatBtn"),
   presetSelect: document.getElementById("presetSelect"),
   doubleTextToggle: document.getElementById("doubleTextToggle"),
@@ -75,6 +79,7 @@ const el = {
   closeAnalyticsBtn: document.getElementById("closeAnalyticsBtn"),
   analyticsBody: document.getElementById("analyticsBody"),
   runBenchmarkBtn: document.getElementById("runBenchmarkBtn"),
+  runAblationBtn: document.getElementById("runAblationBtn"),
   exportAllSftBtn: document.getElementById("exportAllSftBtn"),
   exportAllDpoBtn: document.getElementById("exportAllDpoBtn"),
   exportGoldenDpoBtn: document.getElementById("exportGoldenDpoBtn"),
@@ -114,6 +119,14 @@ const el = {
   auraOrb: document.getElementById("auraOrb"),
 };
 
+function showToast(msg) {
+  const t = document.createElement("div");
+  t.className = "toast";
+  t.textContent = msg;
+  el.toastContainer.appendChild(t);
+  setTimeout(() => t.remove(), 2600);
+}
+
 function updateProviderBadge() {
   const p = state.settings.provider || "demo";
   el.providerBadge.textContent = `provider: ${p}`;
@@ -130,6 +143,14 @@ function formatSigned(val) {
 
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+
+function renderSafeMarkdown(text) {
+  let safe = escapeHtml(text);
+  safe = safe.replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.trim()}</code></pre>`);
+  safe = safe.replace(/`([^`\n]+)`/g, (_, code) => `<code>${code}</code>`);
+  safe = safe.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  return safe;
 }
 
 function speakWithPad(text, affectiveState) {
@@ -291,6 +312,7 @@ async function renderMemoriesModal() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ summary: next.trim() }),
         });
+        showToast("Memory updated");
         await renderMemoriesModal();
       }
     };
@@ -299,6 +321,7 @@ async function renderMemoriesModal() {
     del.textContent = "×";
     del.onclick = async () => {
       await fetch(`/api/memories/${m.id}`, { method: "DELETE" });
+      showToast("Memory deleted");
       await renderMemoriesModal();
     };
     btnGroup.appendChild(editBtn);
@@ -308,8 +331,9 @@ async function renderMemoriesModal() {
   }
 }
 
-async function fetchSessions() {
-  const res = await fetch("/api/sessions");
+async function fetchSessions(query = "") {
+  const url = query ? `/api/sessions?q=${encodeURIComponent(query)}` : "/api/sessions";
+  const res = await fetch(url);
   const data = await res.json();
   state.sessions = data.sessions || [];
   renderSessionList();
@@ -338,7 +362,7 @@ function renderSessionList() {
         clearMessages();
         renderTrajectory([]);
       }
-      await fetchSessions();
+      await fetchSessions(el.sessionSearch.value.trim());
     };
 
     row.onclick = () => loadSession(s.session_id);
@@ -354,14 +378,18 @@ function clearMessages() {
   el.emptyState.classList.remove("hidden");
 }
 
-function appendMessageBubble(role, text, metaText = "", messageId = null, feedback = null) {
+function appendMessageBubble(role, text, metaText = "", messageId = null, feedback = null, isTyping = false) {
   el.emptyState.classList.add("hidden");
   const row = document.createElement("div");
   row.className = `msg-row ${role}`;
 
   const bubble = document.createElement("div");
   bubble.className = "bubble";
-  bubble.textContent = text;
+  if (isTyping) {
+    bubble.innerHTML = `<div class="typing-dots"><span></span><span></span><span></span></div>`;
+  } else {
+    bubble.innerHTML = renderSafeMarkdown(text);
+  }
   row.appendChild(bubble);
 
   const footer = document.createElement("div");
@@ -376,6 +404,16 @@ function appendMessageBubble(role, text, metaText = "", messageId = null, feedba
   if (role === "assistant") {
     fbContainer = document.createElement("div");
     fbContainer.className = "fb-group";
+
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "fb-btn";
+    copyBtn.textContent = "⧉";
+    copyBtn.title = "Copy response";
+    copyBtn.onclick = async () => {
+      await navigator.clipboard.writeText(bubble.innerText);
+      showToast("Copied to clipboard");
+    };
+
     const goldBtn = document.createElement("button");
     goldBtn.className = "fb-btn" + (feedback === "golden" ? " active-golden" : "");
     goldBtn.textContent = "★";
@@ -397,6 +435,7 @@ function appendMessageBubble(role, text, metaText = "", messageId = null, feedba
         });
         goldBtn.classList.toggle("active-golden", next === "golden");
         rejBtn.classList.remove("active-rejected");
+        showToast(next ? "Marked Golden ★" : "Feedback cleared");
       };
       rejBtn.onclick = async () => {
         if (!id) return;
@@ -408,9 +447,11 @@ function appendMessageBubble(role, text, metaText = "", messageId = null, feedba
         });
         rejBtn.classList.toggle("active-rejected", next === "rejected");
         goldBtn.classList.remove("active-golden");
+        showToast(next ? "Marked Rejected ✕" : "Feedback cleared");
       };
     };
     bindFeedback(messageId);
+    fbContainer.appendChild(copyBtn);
     fbContainer.appendChild(goldBtn);
     fbContainer.appendChild(rejBtn);
     fbContainer._bindId = bindFeedback;
@@ -459,7 +500,7 @@ async function createNewChat() {
     body: JSON.stringify({ title: "New Chat" }),
   });
   const session = await res.json();
-  await fetchSessions();
+  await fetchSessions(el.sessionSearch.value.trim());
   await loadSession(session.session_id);
 }
 
@@ -473,7 +514,7 @@ async function sendMessage(text) {
   el.messageInput.style.height = "auto";
 
   appendMessageBubble("user", message);
-  const firstHolder = appendMessageBubble("assistant", "…", "streaming...");
+  const firstHolder = appendMessageBubble("assistant", "", "thinking...", null, null, true);
 
   try {
     const payload = {
@@ -547,11 +588,11 @@ async function sendMessage(text) {
           );
         } else if (evtName === "token") {
           streamedText += parsed.token;
-          firstHolder.bubble.textContent = streamedText;
+          firstHolder.bubble.innerHTML = renderSafeMarkdown(streamedText);
           el.messagesContainer.scrollTop = el.messagesContainer.scrollHeight;
         } else if (evtName === "done") {
           const bubbles = parsed.bubbles && parsed.bubbles.length > 0 ? parsed.bubbles : [parsed.reply];
-          firstHolder.bubble.textContent = bubbles[0];
+          firstHolder.bubble.innerHTML = renderSafeMarkdown(bubbles[0]);
           const st = parsed.state;
           const evalPct = Math.round(((parsed.evaluation && parsed.evaluation.overall_score) || 1) * 100);
           firstHolder.meta.textContent = `${st.archetype_label} • Eval:${evalPct}% • P:${formatSigned(st.pad.pleasure)} A:${formatSigned(st.pad.arousal)}`;
@@ -578,7 +619,7 @@ async function sendMessage(text) {
       }
     }
 
-    await fetchSessions();
+    await fetchSessions(el.sessionSearch.value.trim());
     await refreshTrajectory(state.currentSessionId);
     await fetchMemoriesCount();
   } finally {
@@ -588,7 +629,9 @@ async function sendMessage(text) {
   }
 }
 
-// Voice Toggle & Speech Recognition
+el.toggleHudBtn.addEventListener("click", () => el.telemetryPanel.classList.toggle("open"));
+el.sessionSearch.addEventListener("input", () => fetchSessions(el.sessionSearch.value.trim()));
+
 el.voiceToggleBtn.addEventListener("click", () => {
   state.voiceEnabled = !state.voiceEnabled;
   el.voiceToggleBtn.textContent = state.voiceEnabled ? "Voice: On" : "Voice: Off";
@@ -601,7 +644,7 @@ el.voiceToggleBtn.addEventListener("click", () => {
 el.micBtn.addEventListener("click", () => {
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRec) {
-    alert("Speech recognition is supported in Chrome / Edge browsers.");
+    showToast("Speech recognition requires Chrome or Edge.");
     return;
   }
   if (state.recognition) {
@@ -627,7 +670,6 @@ el.micBtn.addEventListener("click", () => {
   rec.start();
 });
 
-// A/B Compare Modal
 el.compareModalBtn.addEventListener("click", () => el.compareModal.classList.remove("hidden"));
 el.closeCompareBtn.addEventListener("click", () => el.compareModal.classList.add("hidden"));
 el.runCompareBtn.addEventListener("click", async () => {
@@ -660,11 +702,11 @@ el.runCompareBtn.addEventListener("click", async () => {
   }
 });
 
-// Analytics & Global Flywheel Export
 el.analyticsBtn.addEventListener("click", async () => {
   el.analyticsModal.classList.remove("hidden");
-  const res = await fetch("/api/analytics");
-  const stats = await res.json();
+  const [aRes, mRes] = await Promise.all([fetch("/api/analytics"), fetch("/api/metrics")]);
+  const stats = await aRes.json();
+  const op = await mRes.json();
   const distRows = Object.entries(stats.archetype_distribution || {})
     .map(([k, v]) => `<div class="meter-head"><span>${escapeHtml(k)}</span><strong>${v} turns</strong></div>`)
     .join("") || `<div style="color:var(--muted);font-size:12px;">No turns recorded yet.</div>`;
@@ -674,9 +716,9 @@ el.analyticsBtn.addEventListener("click", async () => {
       <div class="stat-box"><div class="stat-num">${stats.total_sessions}</div><div class="stat-lbl">Total Sessions</div></div>
       <div class="stat-box"><div class="stat-num">${stats.total_assistant_turns}</div><div class="stat-lbl">Assistant Turns</div></div>
       <div class="stat-box"><div class="stat-num">${stats.golden_turns}</div><div class="stat-lbl">Golden ★ Turns</div></div>
-      <div class="stat-box"><div class="stat-num">${stats.rejected_turns}</div><div class="stat-lbl">Rejected ✕ Turns</div></div>
+      <div class="stat-box"><div class="stat-num">${op.avg_latency_ms || 0} ms</div><div class="stat-lbl">Avg Latency</div></div>
       <div class="stat-box"><div class="stat-num">${stats.total_episodic_memories || 0}</div><div class="stat-lbl">Episodic Memories</div></div>
-      <div class="stat-box"><div class="stat-num">${formatSigned(stats.average_pad?.pleasure)}</div><div class="stat-lbl">Avg Pleasure (P)</div></div>
+      <div class="stat-box"><div class="stat-num">${op.total_estimated_tokens || 0}</div><div class="stat-lbl">Est. Tokens</div></div>
     </div>
     <div class="telemetry-card">
       <div class="card-title">Mood Archetype Distribution</div>
@@ -692,6 +734,7 @@ el.closeAnalyticsBtn.addEventListener("click", () => el.analyticsModal.classList
 el.exportAllSftBtn.addEventListener("click", () => (window.location.href = "/api/export/all?format=sft"));
 el.exportAllDpoBtn.addEventListener("click", () => (window.location.href = "/api/export/all?format=dpo"));
 el.exportGoldenDpoBtn.addEventListener("click", () => (window.location.href = "/api/export/all?format=dpo&only_golden=true"));
+
 el.runBenchmarkBtn.addEventListener("click", async () => {
   el.runBenchmarkBtn.disabled = true;
   el.runBenchmarkBtn.textContent = "Running...";
@@ -715,7 +758,34 @@ el.runBenchmarkBtn.addEventListener("click", async () => {
     `;
   } finally {
     el.runBenchmarkBtn.disabled = false;
-    el.runBenchmarkBtn.textContent = "Run Benchmark Suite";
+    el.runBenchmarkBtn.textContent = "20-Case Benchmark";
+  }
+});
+
+el.runAblationBtn.addEventListener("click", async () => {
+  el.runAblationBtn.disabled = true;
+  el.runAblationBtn.textContent = "Running...";
+  try {
+    const res = await fetch("/api/benchmark/ablation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: state.settings.provider || "demo", model: state.settings.model || undefined }),
+    });
+    const ab = await res.json();
+    const cfgRows = Object.entries(ab.configurations || {})
+      .map(([k, v]) => `<div class="meter-head"><span>${escapeHtml(k)}</span><strong>${Math.round(v * 100)}%</strong></div>`)
+      .join("");
+    el.analyticsBody.innerHTML = `
+      <div class="stats-grid">
+        <div class="stat-box"><div class="stat-num">${ab.total_cases}</div><div class="stat-lbl">Scenarios</div></div>
+        <div class="stat-box"><div class="stat-num">${Math.round((ab.configurations?.["4_full_aura_with_safety_memory_calibration"] || 0) * 100)}%</div><div class="stat-lbl">Full Aura</div></div>
+        <div class="stat-box"><div class="stat-num">+${Math.round((ab.lift_vs_baseline?.full_aura || 0) * 100)}%</div><div class="stat-lbl">Total Lift</div></div>
+      </div>
+      <div class="telemetry-card"><div class="card-title">4-Way Component Ablation</div>${cfgRows}</div>
+    `;
+  } finally {
+    el.runAblationBtn.disabled = false;
+    el.runAblationBtn.textContent = "4-Way Ablation";
   }
 });
 
@@ -793,6 +863,7 @@ el.saveSettingsBtn.addEventListener("click", () => {
     memory_enabled: el.cfgMemoryEnabled.checked,
   });
   el.settingsModal.classList.add("hidden");
+  showToast("Settings saved");
 });
 el.clearSettingsBtn.addEventListener("click", () => {
   saveSettings({
@@ -802,6 +873,7 @@ el.clearSettingsBtn.addEventListener("click", () => {
     tone_lock: false, memory_enabled: true,
   });
   el.settingsModal.classList.add("hidden");
+  showToast("Settings reset to defaults");
 });
 
 el.memoriesBtn.addEventListener("click", async () => {
@@ -818,6 +890,7 @@ el.resetRelBtn.addEventListener("click", async () => {
     const sess = await res.json();
     applyAuraTelemetry(sess.state);
     await refreshTrajectory(state.currentSessionId);
+    showToast("Rapport & mood reset to baseline");
   }
 });
 

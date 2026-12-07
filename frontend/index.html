@@ -3,18 +3,24 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Aura v0.3 — Affective Conversational AI Platform</title>
+  <title>Aura v0.7 — Affective Intelligence Platform</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <!-- Ambient dynamic mood backdrop -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="ambient-blob blob-1"></div>
+    <div class="ambient-blob blob-2"></div>
+  </div>
+
   <div class="app-shell">
     <!-- Left Sidebar -->
-    <aside class="sidebar">
+    <aside class="sidebar glass-panel">
       <div class="brand">
         <div class="brand-dot" id="brandDot"></div>
         <div>
           <h1>Aura</h1>
-          <span>Affective Platform v0.3</span>
+          <span>Affective Platform v0.7</span>
         </div>
       </div>
 
@@ -35,6 +41,10 @@
         <span>Human Double-Texting</span>
       </label>
 
+      <div class="search-box">
+        <input type="search" id="sessionSearch" placeholder="Search conversations..." autocomplete="off" />
+      </div>
+
       <div class="section-label">Conversations</div>
       <div class="session-list" id="sessionList"></div>
 
@@ -44,9 +54,9 @@
           <button class="btn-secondary" id="exportDpoBtn" title="Export session DPO JSONL">Session DPO</button>
         </div>
         <button class="btn-ghost full-width" id="compareModalBtn">A/B Compare vs Standard AI</button>
-        <button class="btn-ghost full-width" id="analyticsBtn">Analytics &amp; Global Export</button>
+        <button class="btn-ghost full-width" id="analyticsBtn">Analytics, Metrics &amp; Eval</button>
         <button class="btn-ghost full-width" id="memoriesBtn">Episodic Memories (<span id="memCount">0</span>)</button>
-        <button class="btn-ghost full-width" id="settingsBtn">Provider, Voice &amp; Physics</button>
+        <button class="btn-ghost full-width" id="settingsBtn">Provider, Voice &amp; Studio</button>
       </div>
     </aside>
 
@@ -65,6 +75,7 @@
           <span class="pill" id="occBadge">OCC: Contentment</span>
           <span class="pill" id="providerBadge">provider: demo</span>
           <span class="pill" id="rapportBadge">Rapport: 0.25</span>
+          <button class="pill pill-btn mobile-hud-btn" id="toggleHudBtn">Aura HUD</button>
         </div>
       </header>
 
@@ -73,16 +84,16 @@
           <div class="empty-orb"></div>
           <h2>Talk to Aura like a real human</h2>
           <p>
-            Continuous <strong>PAD Mood Physics</strong>, <strong>OCC Appraisal</strong>, cross-session
-            <strong>Episodic Memory</strong>, <strong>Emotion-Modulated Voice</strong>, and drop-in
+            Continuous <strong>Time-Decay PAD Mood Physics</strong>, <strong>OCC Appraisal</strong>,
+            <strong>Independent Safety Gate</strong>, normalized <strong>Episodic Memory</strong>, and
             <strong>OpenAI <code>/v1</code> Proxy</strong>.
           </p>
           <div class="quick-prompts">
             <button class="chip" data-msg="hey! my name is Alex and I'm building an AI startup">hey! my name is Alex...</button>
-            <button class="chip" data-msg="BRO I JUST PASSED MY FINAL EXAM!!">BRO I JUST PASSED MY FINAL EXAM!!</button>
-            <button class="chip" data-msg="ugh rough day at work, my boss blamed me for something I didn't do">rough day at work...</button>
-            <button class="chip" data-msg="nah you did not just say that 💀">playful banter 💀</button>
-            <button class="chip" data-msg="Explain how Python asyncio event loops work in technical detail.">serious technical question</button>
+            <button class="chip" data-msg="BRO I JUST GOT THE OFFER LETTER!!">BRO I JUST GOT THE OFFER LETTER!!</button>
+            <button class="chip" data-msg="I finally completed my project after three months. But honestly, I'm exhausted.">mixed: proud + exhausted</button>
+            <button class="chip" data-msg="oh wonderful, my server crashed right before the demo 🙄">sarcastic frustration 🙄</button>
+            <button class="chip" data-msg="Explain how Python asyncio event loops work in technical detail.">technical question</button>
           </div>
         </div>
       </div>
@@ -100,7 +111,7 @@
     </main>
 
     <!-- Right Telemetry Panel -->
-    <aside class="telemetry-panel">
+    <aside class="telemetry-panel glass-panel" id="telemetryPanel">
       <div class="aura-card">
         <div class="aura-orb-wrapper">
           <div class="aura-glow" id="auraGlow"></div>
@@ -167,11 +178,14 @@
     </aside>
   </div>
 
-  <!-- Provider & Physics Settings Modal -->
+  <!-- Toast Stack -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <!-- Provider & Persona Studio Settings Modal -->
   <div class="modal-backdrop hidden" id="settingsModal">
     <div class="modal">
       <div class="modal-header">
-        <h3>Provider, Voice &amp; Affective Physics</h3>
+        <h3>Provider, Voice &amp; Persona Studio</h3>
         <button class="icon-btn" id="closeSettingsBtn">&times;</button>
       </div>
       <div class="modal-body">
@@ -272,16 +286,17 @@
     </div>
   </div>
 
-  <!-- Analytics & Global Flywheel Export Modal -->
+  <!-- Analytics, Metrics & Evaluation Benchmark Modal -->
   <div class="modal-backdrop hidden" id="analyticsModal">
     <div class="modal modal-wide">
       <div class="modal-header">
-        <h3>Platform Analytics &amp; Phase-2 Flywheel</h3>
+        <h3>Platform Analytics, Metrics &amp; Benchmark</h3>
         <button class="icon-btn" id="closeAnalyticsBtn">&times;</button>
       </div>
       <div class="modal-body" id="analyticsBody">Loading analytics...</div>
-      <div class="modal-footer">
-        <button class="btn-secondary" id="runBenchmarkBtn">Run Benchmark Suite</button>
+      <div class="modal-footer" style="flex-wrap:wrap;">
+        <button class="btn-secondary" id="runBenchmarkBtn">20-Case Benchmark</button>
+        <button class="btn-secondary" id="runAblationBtn">4-Way Ablation</button>
         <button class="btn-secondary" id="exportAllSftBtn">All SFT</button>
         <button class="btn-secondary" id="exportAllDpoBtn">All DPO</button>
         <button class="btn-primary" id="exportGoldenDpoBtn">Golden DPO</button>

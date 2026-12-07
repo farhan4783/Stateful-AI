@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import dataclass
 from typing import AsyncIterator, Awaitable, Callable, TypeVar
 
@@ -80,10 +81,61 @@ class LLMConfig:
         )
 
 
+class ProviderCircuitBreaker:
+    """Prevents cascading latency by short-circuiting repeatedly failing upstream providers."""
+
+    def __init__(self, failure_threshold: int = 5, cooldown_seconds: float = 30.0) -> None:
+        self.failure_threshold = failure_threshold
+        self.cooldown_seconds = cooldown_seconds
+        self._failures: dict[str, int] = {}
+        self._opened_until: dict[str, float] = {}
+
+    def ensure_closed(self, provider: str) -> None:
+        until = self._opened_until.get(provider, 0.0)
+        now = time.monotonic()
+        if until > now:
+            remaining = round(until - now, 1)
+            raise LLMProviderError(
+                provider,
+                f"Circuit breaker open after repeated failures (retry in {remaining}s)",
+                status_code=503,
+            )
+        if until:
+            self._opened_until.pop(provider, None)
+            self._failures[provider] = 0
+
+    def record_success(self, provider: str) -> None:
+        self._failures[provider] = 0
+        self._opened_until.pop(provider, None)
+
+    def record_failure(self, provider: str) -> None:
+        count = self._failures.get(provider, 0) + 1
+        self._failures[provider] = count
+        if count >= self.failure_threshold:
+            self._opened_until[provider] = time.monotonic() + self.cooldown_seconds
+
+
 class UnifiedLLMClient:
-    """Async adapter with exponential-backoff retries and normalized errors across LLM providers."""
+    """Async adapter with connection pooling, circuit breaker, and exponential-backoff retries."""
 
     RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
+    _shared_client: httpx.AsyncClient | None = None
+    _circuit_breaker = ProviderCircuitBreaker()
+
+    @classmethod
+    def get_http_client(cls) -> httpx.AsyncClient:
+        if cls._shared_client is None or cls._shared_client.is_closed:
+            cls._shared_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=10.0, read=60.0, write=15.0, pool=10.0),
+                limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+            )
+        return cls._shared_client
+
+    @classmethod
+    async def close_http_client(cls) -> None:
+        if cls._shared_client is not None and not cls._shared_client.is_closed:
+            await cls._shared_client.aclose()
+            cls._shared_client = None
 
     async def _with_retry(
         self,
@@ -91,23 +143,30 @@ class UnifiedLLMClient:
         op: Callable[[], Awaitable[T]],
         max_attempts: int = 3,
     ) -> T:
+        self._circuit_breaker.ensure_closed(provider)
         last_exc: Exception | None = None
         for attempt in range(1, max_attempts + 1):
             try:
-                return await op()
+                result = await op()
+                self._circuit_breaker.record_success(provider)
+                return result
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
                 last_exc = exc
                 if status not in self.RETRYABLE_STATUSES or attempt == max_attempts:
+                    if status in self.RETRYABLE_STATUSES:
+                        self._circuit_breaker.record_failure(provider)
                     raise LLMProviderError(
                         provider, f"HTTP {status}: {exc.response.text[:240]}", status_code=status
                     ) from exc
             except (httpx.TimeoutException, httpx.ConnectError) as exc:
                 last_exc = exc
                 if attempt == max_attempts:
+                    self._circuit_breaker.record_failure(provider)
                     raise LLMProviderError(provider, f"Network/timeout error: {exc}") from exc
             metrics.record_retry()
             await asyncio.sleep(0.35 * (2 ** (attempt - 1)))
+        self._circuit_breaker.record_failure(provider)
         raise LLMProviderError(provider, f"Failed after retries: {last_exc}")
 
     async def generate(
@@ -201,10 +260,10 @@ class UnifiedLLMClient:
             "contents": contents,
             "generationConfig": {"temperature": config.temperature, "maxOutputTokens": 1200},
         }
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(url, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        client = self.get_http_client()
+        resp = await client.post(url, json=payload)
+        resp.raise_for_status()
+        data = resp.json()
         candidates = data.get("candidates", [])
         if not candidates:
             return "hmm my brain blanked for a sec, say that again? 👀"
@@ -231,21 +290,21 @@ class UnifiedLLMClient:
             "contents": contents,
             "generationConfig": {"temperature": config.temperature, "maxOutputTokens": 1200},
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            async with client.stream("POST", url, json=payload) as resp:
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if not raw or raw == "[DONE]":
-                        continue
-                    data = json.loads(raw)
-                    for cand in data.get("candidates", []):
-                        for part in cand.get("content", {}).get("parts", []):
-                            txt = part.get("text", "")
-                            if txt:
-                                yield txt
+        client = self.get_http_client()
+        async with client.stream("POST", url, json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                raw = line[5:].strip()
+                if not raw or raw == "[DONE]":
+                    continue
+                data = json.loads(raw)
+                for cand in data.get("candidates", []):
+                    for part in cand.get("content", {}).get("parts", []):
+                        txt = part.get("text", "")
+                        if txt:
+                            yield txt
 
     async def _call_openai(
         self, system_prompt: str, messages: list[dict[str, str]], config: LLMConfig
@@ -259,10 +318,10 @@ class UnifiedLLMClient:
             "messages": [{"role": "system", "content": system_prompt}, *messages],
         }
         headers = {"Authorization": f"Bearer {config.api_key}", "Content-Type": "application/json"}
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        client = self.get_http_client()
+        resp = await client.post(url, headers=headers, json=payload)
+        resp.raise_for_status()
+        data = resp.json()
         return data["choices"][0]["message"]["content"].strip()
 
     async def _stream_openai(
@@ -278,19 +337,19 @@ class UnifiedLLMClient:
             "messages": [{"role": "system", "content": system_prompt}, *messages],
         }
         headers = {"Authorization": f"Bearer {config.api_key}", "Content-Type": "application/json"}
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            async with client.stream("POST", url, headers=headers, json=payload) as resp:
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if not raw or raw == "[DONE]":
-                        continue
-                    chunk = json.loads(raw)
-                    delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content")
-                    if delta:
-                        yield delta
+        client = self.get_http_client()
+        async with client.stream("POST", url, headers=headers, json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                raw = line[5:].strip()
+                if not raw or raw == "[DONE]":
+                    continue
+                chunk = json.loads(raw)
+                delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content")
+                if delta:
+                    yield delta
 
     async def _call_anthropic(
         self, system_prompt: str, messages: list[dict[str, str]], config: LLMConfig
@@ -308,10 +367,10 @@ class UnifiedLLMClient:
             "system": system_prompt,
             "messages": self._normalize_alternation(messages),
         }
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        client = self.get_http_client()
+        resp = await client.post(url, headers=headers, json=payload)
+        resp.raise_for_status()
+        data = resp.json()
         blocks = data.get("content", [])
         return "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
 
@@ -332,20 +391,20 @@ class UnifiedLLMClient:
             "system": system_prompt,
             "messages": self._normalize_alternation(messages),
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            async with client.stream("POST", url, headers=headers, json=payload) as resp:
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if not raw:
-                        continue
-                    evt = json.loads(raw)
-                    if evt.get("type") == "content_block_delta":
-                        txt = evt.get("delta", {}).get("text", "")
-                        if txt:
-                            yield txt
+        client = self.get_http_client()
+        async with client.stream("POST", url, headers=headers, json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                raw = line[5:].strip()
+                if not raw:
+                    continue
+                evt = json.loads(raw)
+                if evt.get("type") == "content_block_delta":
+                    txt = evt.get("delta", {}).get("text", "")
+                    if txt:
+                        yield txt
 
     async def _call_ollama(
         self, system_prompt: str, messages: list[dict[str, str]], config: LLMConfig
@@ -358,10 +417,10 @@ class UnifiedLLMClient:
             "options": {"temperature": config.temperature},
             "messages": [{"role": "system", "content": system_prompt}, *messages],
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(url, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        client = self.get_http_client()
+        resp = await client.post(url, json=payload)
+        resp.raise_for_status()
+        data = resp.json()
         return data.get("message", {}).get("content", "").strip()
 
     async def _stream_ollama(
@@ -375,16 +434,16 @@ class UnifiedLLMClient:
             "options": {"temperature": config.temperature},
             "messages": [{"role": "system", "content": system_prompt}, *messages],
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            async with client.stream("POST", url, json=payload) as resp:
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if not line.strip():
-                        continue
-                    data = json.loads(line)
-                    txt = data.get("message", {}).get("content", "")
-                    if txt:
-                        yield txt
+        client = self.get_http_client()
+        async with client.stream("POST", url, json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.strip():
+                    continue
+                data = json.loads(line)
+                txt = data.get("message", {}).get("content", "")
+                if txt:
+                    yield txt
 
     @staticmethod
     def _demo_response(

@@ -1,4 +1,6 @@
-# Aura — AffectiveAI Platform (v0.3)
+# Aura — AffectiveAI Platform (v0.7)
+
+> **New here?** See [start.md](start.md) for a step-by-step setup & launch guide, or [detail.md](detail.md) for the full technical progress log.
 
 Stateful emotional & expressive conversational AI platform built around **3D PAD Mood Physics**, **OCC Cognitive Appraisal**, **Cross-Session Episodic Memory**, **Emotion-Modulated Voice**, an **OpenAI-Compatible `/v1` Proxy**, a **Telegram Bot**, a **Chrome Extension Plugin**, and a **DPO/SFT Training Flywheel**.
 

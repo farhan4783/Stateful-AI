@@ -151,12 +151,20 @@ class SessionStore:
             return self.create_session(session_id=session_id)
         return self.create_session()
 
-    def list_sessions(self) -> list[dict[str, Any]]:
+    def list_sessions(self, query: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT session_id, title, state_json, created_at, updated_at "
-                "FROM sessions ORDER BY updated_at DESC"
-            ).fetchall()
+            if query and query.strip():
+                like = f"%{query.strip()}%"
+                rows = conn.execute(
+                    "SELECT session_id, title, state_json, created_at, updated_at "
+                    "FROM sessions WHERE title LIKE ? ORDER BY updated_at DESC",
+                    (like,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT session_id, title, state_json, created_at, updated_at "
+                    "FROM sessions ORDER BY updated_at DESC"
+                ).fetchall()
         return [
             {
                 "session_id": r["session_id"],
@@ -196,6 +204,19 @@ class SessionStore:
                 "INSERT OR REPLACE INTO idempotency_cache (idem_key, response_json, created_at) VALUES (?, ?, ?)",
                 (idem_key, json.dumps(response, ensure_ascii=False), _utc_now()),
             )
+
+    def cleanup_expired(self, max_idempotency_hours: int = 24) -> int:
+        from datetime import timedelta
+
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=max_idempotency_hours)).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM idempotency_cache WHERE created_at < ?", (cutoff,))
+            return int(cur.rowcount)
+
+    def ping(self) -> bool:
+        with self._connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+        return True
 
     def append_message(
         self,

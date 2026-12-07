@@ -1,6 +1,6 @@
 # Project AffectiveAI (Aura) — Detailed Build & Progress Log (`detail.md`)
 
-This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.6 (Detailed Context Accuracy, Negation/Sarcasm, Memory Normalization & 20-Case Benchmark)**.
+This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.7 (Production Hardening, Glassmorphic UI & Onboarding Guide)**.
 
 ---
 
@@ -179,3 +179,19 @@ We architected a two-direction roadmap documented in `implementation_plan.md`:
    - Replaced raw `"User mentioned: I'm..."` strings with clean normalized third-person facts (`"User's name is Alex"`, `"User is building a chess platform"`) and `fact_key`-based superseding so updates like `"switched from Python to Go for the backend"` replace outdated facts cleanly.
 4. **Deeper SmartResponder & 20-Case Benchmark (`src/llm/smart_responder.py`, `src/engine/evaluator.py`, `src/engine/benchmark.py`):**
    - Added unit conversions (`°C ↔ °F`, `km ↔ miles`, `kg ↔ lbs`), deeper multi-turn follow-ups (`"explain more"`), expanded dev/career/life Q&A, natural memory formatting, `memory_naturalness` evaluator check, and expanded `AuraBenchmarkRunner` to **20 curated scenarios**.
+
+---
+
+## 8. v0.7 Production Hardening, Glassmorphic UI & `start.md`
+
+1. **Shared HTTP Connection Pooling & Circuit Breaker (`src/llm/client.py`):**
+   - Replaced per-request `httpx.AsyncClient()` instantiations with a shared connection-pooled client (`max_connections=100`, `max_keepalive_connections=20`) closed cleanly on shutdown.
+   - Added `ProviderCircuitBreaker` (opens for 30s after 5 consecutive transient provider failures).
+2. **FastAPI Lifespan, Readiness Probe & Security Headers (`src/api/main.py`, `src/api/routes.py`):**
+   - Added `lifespan` startup validation (YAML config & SQLite readiness), automatic pruning of expired memories and stale idempotency cache entries (`purge_expired`, `cleanup_expired`), global JSON unhandled-exception fallback, `/api/ready` readiness probe, `?q=` session search, and HTTP security headers (`nosniff`, `SAMEORIGIN`, `Referrer-Policy`).
+3. **Packaging & CI Pipeline (`pyproject.toml`, `.github/workflows/ci.yml`):**
+   - Added standard `pyproject.toml` and GitHub Actions CI running `pytest -v` and the 20-case `src.engine.benchmark`.
+4. **Glassmorphic Mood Aura UI (`frontend/`):**
+   - Upgraded with ambient dynamic mood backdrop blobs, glassmorphic panels, animated typing indicator, safe inline/block code Markdown rendering, one-click Copy button, toast notifications, sidebar conversation search, responsive mobile HUD drawer, and 4-Way Ablation UI trigger.
+5. **Onboarding Documentation (`start.md`):**
+   - Created `start.md` explaining local venv, `.env`, Docker Compose, Web UI, CLI, Chrome extension, Telegram bot, SDKs, and troubleshooting.

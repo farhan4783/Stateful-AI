@@ -46,7 +46,7 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
         protected = path.startswith("/api/") or path.startswith("/v1/")
-        public_paths = {"/api/health", "/v1/models"}
+        public_paths = {"/api/health", "/api/ready", "/v1/models"}
 
         if protected and path not in public_paths:
             required_key = get_setting("AURA_API_KEY", "")

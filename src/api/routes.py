@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from src.config import get_emotion_profiles
+from src.config import get_emotion_profiles, get_emoji_rules
 from src.engine.benchmark import AuraBenchmarkRunner
 from src.engine.pipeline import AffectivePipeline
 from src.engine.sanitizer import OutputSanitizer
@@ -101,7 +101,25 @@ class PluginSanitizeRequest(BaseModel):
 
 @router.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "affective-ai", "version": "0.5.0"}
+    return {"status": "ok", "service": "affective-ai", "version": "0.7.0"}
+
+
+@router.get("/ready")
+async def readiness(request: Request) -> dict[str, Any]:
+    store = get_store()
+    db_ok = store.ping()
+    profiles_ok = "archetypes" in get_emotion_profiles()
+    rules_ok = "banned_corporate_emojis" in get_emoji_rules()
+    started = getattr(request.app.state, "started_at", None)
+    uptime_s = round(max(0.0, __import__("time").time() - started), 2) if started else 0.0
+    if not (db_ok and profiles_ok and rules_ok):
+        raise HTTPException(status_code=503, detail="Service not ready")
+    return {
+        "status": "ready",
+        "database": "ok",
+        "config": "ok",
+        "uptime_seconds": uptime_s,
+    }
 
 
 @router.get("/metrics")
@@ -161,9 +179,9 @@ async def list_presets() -> dict[str, Any]:
 
 
 @router.get("/sessions")
-async def list_sessions() -> dict[str, Any]:
+async def list_sessions(q: str | None = Query(default=None)) -> dict[str, Any]:
     store = get_store()
-    return {"sessions": store.list_sessions()}
+    return {"sessions": store.list_sessions(query=q)}
 
 
 @router.post("/sessions")

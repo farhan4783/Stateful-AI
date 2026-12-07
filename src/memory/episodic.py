@@ -369,3 +369,12 @@ class EpisodicMemoryStore:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM episodic_memories WHERE id = ?", (memory_id,))
             return cur.rowcount > 0
+
+    def purge_expired(self) -> int:
+        now_iso = _utc_now().isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM episodic_memories WHERE expires_at IS NOT NULL AND expires_at <= ?",
+                (now_iso,),
+            )
+            return int(cur.rowcount)
