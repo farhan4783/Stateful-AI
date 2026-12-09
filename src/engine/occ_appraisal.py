@@ -88,6 +88,28 @@ class OCCAppraiser:
                 explanation="Unexpected frustrating setback expressed through irony.",
             )
 
+        if "hope" in reason_lower:
+            return OCCAppraisal(
+                emotion="Hope",
+                focus="event",
+                desirability=0.72,
+                praiseworthiness=0.30,
+                appealingness=0.55,
+                expectancy_confirmed="neutral",
+                explanation="Anticipating a desirable future outcome or resilient turnaround.",
+            )
+
+        if "worry" in reason_lower or "apprehension" in reason_lower:
+            return OCCAppraisal(
+                emotion="Fear / Apprehension",
+                focus="event",
+                desirability=-0.62,
+                praiseworthiness=0.0,
+                appealingness=-0.35,
+                expectancy_confirmed="neutral",
+                explanation="Anticipating an uncertain or stressful upcoming event; offering grounding.",
+            )
+
         if "relief" in reason_lower or (
             p_shift > 0.2 and previous_pad is not None and previous_pad.pleasure < 0.0
         ):

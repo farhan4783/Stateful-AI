@@ -355,12 +355,23 @@ async def compare(req: CompareRequest) -> dict[str, Any]:
 @router.post("/evaluate")
 async def evaluate_response(req: EvaluateRequest) -> dict[str, Any]:
     pipeline = get_pipeline()
-    stim = pipeline.classifier.classify_heuristic(req.user_message)
+    safety = pipeline.safety_gate.check_input(req.user_message)
+    ua, ae, stim = pipeline.classifier.analyze_multidimensional(req.user_message)
     state = pipeline.state_machine.step(pipeline.state_machine.initial_state(), stim)
+    occ = pipeline.appraiser.appraise(stim, state.pad)
+    state.occ_emotion = occ.emotion
     report = pipeline.evaluator.evaluate(
         req.response_text, state, stim, emoji_intensity=req.emoji_intensity
     )
-    return {"stimulus": stim.to_dict(), "state": state.to_dict(), "evaluation": report.to_dict()}
+    return {
+        "safety": safety.to_dict(),
+        "user_affect": ua.to_dict(),
+        "assistant_expression": ae.to_dict(),
+        "stimulus": stim.to_dict(),
+        "occ": occ.to_dict(),
+        "state": state.to_dict(),
+        "evaluation": report.to_dict(),
+    }
 
 
 @router.post("/chat/stream")
@@ -392,7 +403,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
 
 @router.post("/plugin/steer")
 async def plugin_steer(req: PluginSteerRequest) -> dict[str, Any]:
-    """Browser extension helper: computes PAD+OCC mood and returns a compact steering prefix."""
+    """Browser extension helper: computes PAD+OCC mood + safety gate and returns a compact steering prefix."""
     pipeline = get_pipeline()
     ctx = await pipeline.prepare_turn(
         user_message=req.user_message,
@@ -401,20 +412,37 @@ async def plugin_steer(req: PluginSteerRequest) -> dict[str, Any]:
         emoji_intensity=req.emoji_intensity,
     )
     next_state: AffectiveState = ctx["next_state"]
+    safety = ctx["safety"]
     pipeline.store.update_state(ctx["sid"], next_state)
-    steering_block = (
-        f"[Aura Affective Tone: {next_state.to_dict()['archetype_label']} | "
-        f"OCC: {ctx['occ'].emotion} | "
-        f"Style: Reply like a warm human friend texting; 1-2 natural emojis "
-        f"({''.join(next_state.to_dict()['preferred_emojis'][:3])}) for casual chat, "
-        f"0 emojis for technical/serious queries; no corporate fluff.]\n\n"
-    )
+    state_dict = next_state.to_dict()
+
+    if safety.crisis_triggered or next_state.crisis_active:
+        steering_block = (
+            "[SAFETY OVERRIDE: Potential emotional crisis detected. Use 0 emojis, drop all playful persona, "
+            "respond with calm empathy, and provide verified crisis support helpline numbers.]\n\n"
+        )
+    elif next_state.persona_studio.tone_lock or next_state.persona_studio.emoji_frequency <= 0.05:
+        steering_block = (
+            f"[Aura Affective Tone: {state_dict['archetype_label']} | OCC: {ctx['occ'].emotion} | "
+            "Style: Clear, direct, 0 emojis, zero corporate fluff.]\n\n"
+        )
+    else:
+        mem_hint = f" | Context: {ctx['recalled_memories'][0]}" if ctx["recalled_memories"] else ""
+        steering_block = (
+            f"[Aura Affective Tone: {state_dict['archetype_label']} | "
+            f"OCC: {ctx['occ'].emotion} | "
+            f"Style: Reply like a warm human friend texting; 1-2 natural emojis "
+            f"({''.join(state_dict['preferred_emojis'][:3])}) for casual chat, "
+            f"0 emojis for technical/serious queries; no corporate fluff.{mem_hint}]\n\n"
+        )
+
     return {
         "session_id": ctx["sid"],
         "steered_prompt": steering_block + req.user_message,
         "steering_header": steering_block.strip(),
-        "state": next_state.to_dict(),
+        "state": state_dict,
         "occ": ctx["occ"].to_dict(),
+        "safety": safety.to_dict(),
     }
 
 

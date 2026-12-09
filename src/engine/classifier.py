@@ -41,6 +41,14 @@ CALM_RELIEF_TERMS = [
     "all good now", "worked out", "sorted out", "calm now",
 ]
 
+FEAR_WORRY_TERMS = [
+    "worried", "nervous", "scared", "terrified", "panicking", "panic", "dreading", "afraid",
+]
+
+HOPE_TERMS = [
+    "hopeful", "optimistic", "looking forward", "fingers crossed", "feeling confident",
+]
+
 PRAISE_TERMS = [
     "thank you", "thanks", "appreciate", "love talking", "you're the best", "helpful",
     "you get me", "glad i talked", "bestie", "goat", "legend",
@@ -196,9 +204,18 @@ class StimulusClassifier:
         banter_hits = _find_non_negated_terms(lower, BANTER_TERMS)
         praise_hits = _find_non_negated_terms(lower, PRAISE_TERMS)
         relief_hits = _find_non_negated_terms(lower, CALM_RELIEF_TERMS)
+        fear_hits = _find_non_negated_terms(lower, FEAR_WORRY_TERMS)
+        hope_hits = _find_non_negated_terms(lower, HOPE_TERMS)
+
+        # Contrastive clause resolution (e.g. "I failed my test, but I'm feeling hopeful about next week")
+        contrast_split = re.split(r"\b(?:but|however|though|yet)\b", lower, maxsplit=1)
+        trailing_clause = contrast_split[1].strip() if len(contrast_split) == 2 else ""
+        trailing_hope = bool(trailing_clause and _find_non_negated_terms(trailing_clause, HOPE_TERMS))
+        trailing_relief = bool(trailing_clause and _find_non_negated_terms(trailing_clause, CALM_RELIEF_TERMS))
 
         has_hype = (bool(hype_hits) or (is_shouty and exclamations >= 1) or (exclamations >= 2 and positive_emojis)) and not sarcastic
-        has_vent = bool(vent_hits) or negative_emojis or sarcastic
+        has_vent = (bool(vent_hits) or negative_emojis or sarcastic) and not (trailing_hope or trailing_relief)
+        has_fear = bool(fear_hits) and not (trailing_hope or trailing_relief)
         has_hostile = bool(hostile_hits)
         has_tech = bool(tech_hits) or len(cleaned) > 260
         has_banter = bool(banter_hits) or banter_emojis
@@ -289,7 +306,50 @@ class StimulusClassifier:
             )
             return ua, ae, stim
 
-        # 2. Explicit relief / negated distress recovery
+        # 2. Explicit hope / resilience after setback
+        if hope_hits or trailing_hope:
+            ua = UserAffectAnalysis(
+                primary_emotion="hope_optimism",
+                secondary_emotion="setback_resilience" if vent_hits else None,
+                valence=0.55,
+                arousal=0.30,
+                intensity=0.65,
+                intent="casual",
+                context=context,
+                needs=["encouragement", "momentum"],
+                confidence=0.86,
+            )
+            ae = AssistantExpressionTarget(mode="encouraging_warmth", warmth=0.86, directness=0.68, energy=0.62)
+            stim = Stimulus(
+                delta_pleasure=0.45, delta_arousal=0.25, delta_dominance=0.20,
+                intent="casual", rapport_delta=self.rapport_gain, is_casual=True,
+                intensity=0.65, confidence=0.86,
+                reason="Prospect-based hope or optimism detected",
+            )
+            return ua, ae, stim
+
+        # 3. Prospect-based Fear / Worry / Apprehension
+        if has_fear:
+            ua = UserAffectAnalysis(
+                primary_emotion="apprehension_worry",
+                valence=-0.50,
+                arousal=0.35,
+                intensity=0.72,
+                intent="venting",
+                context=context,
+                needs=["reassurance", "grounding"],
+                confidence=0.86,
+            )
+            ae = AssistantExpressionTarget(mode="reassuring_grounded", warmth=0.90, directness=0.62, energy=0.32)
+            stim = Stimulus(
+                delta_pleasure=-0.20, delta_arousal=-0.45, delta_dominance=-0.20,
+                intent="venting", rapport_delta=self.rapport_gain, is_casual=True,
+                intensity=0.72, confidence=0.86,
+                reason="Prospect-based worry or apprehension detected",
+            )
+            return ua, ae, stim
+
+        # 4. Explicit relief / negated distress recovery
         if relief_hits or (not has_vent and re.search(r"\bnot\s+(?:stressed|anxious|sad|tired|exhausted|upset)\b", lower)):
             ua = UserAffectAnalysis(
                 primary_emotion="relief_calm",

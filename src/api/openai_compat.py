@@ -26,7 +26,7 @@ class OpenAIChatCompletionRequest(BaseModel):
     messages: list[OpenAIMessage] = Field(..., min_length=1)
     stream: bool = False
     user: str | None = None
-    temperature: float | None = None
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
 
 
 @v1_router.get("/models")
@@ -65,6 +65,9 @@ async def openai_chat_completions(
     if not user_msgs:
         raise HTTPException(status_code=400, detail="At least one user message is required.")
 
+    system_msgs = [m.content for m in req.messages if m.role == "system" and m.content.strip()]
+    extra_sys = "\n".join(system_msgs) if system_msgs else None
+
     last_user_message = user_msgs[-1]
     session_id = x_aura_session_id or req.user or "openai-compat-default"
     preset = _resolve_preset(req.model)
@@ -76,33 +79,45 @@ async def openai_chat_completions(
 
         async def sse_gen():
             try:
-                result = await pipeline.process_turn(
+                async for raw_sse in pipeline.stream_turn(
                     user_message=last_user_message,
                     session_id=session_id,
                     provider=x_aura_provider,
                     api_key=x_aura_api_key,
                     preset=preset,
-                )
-                words = result.reply.split(" ")
-                for idx, word in enumerate(words):
-                    token = word + (" " if idx < len(words) - 1 else "")
-                    chunk = {
-                        "id": completion_id,
-                        "object": "chat.completion.chunk",
-                        "created": created,
-                        "model": req.model,
-                        "choices": [{"index": 0, "delta": {"content": token}, "finish_reason": None}],
-                    }
-                    yield f"data: {json.dumps(chunk)}\n\n"
-                end_chunk = {
-                    "id": completion_id,
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": req.model,
-                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-                }
-                yield f"data: {json.dumps(end_chunk)}\n\n"
-                yield "data: [DONE]\n\n"
+                    temperature=req.temperature,
+                    extra_system_context=extra_sys,
+                ):
+                    lines = raw_sse.strip().splitlines()
+                    evt = ""
+                    data_str = ""
+                    for ln in lines:
+                        if ln.startswith("event:"):
+                            evt = ln[6:].strip()
+                        elif ln.startswith("data:"):
+                            data_str = ln[5:].strip()
+                    if not data_str:
+                        continue
+                    parsed = json.loads(data_str)
+                    if evt == "token":
+                        chunk = {
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": req.model,
+                            "choices": [{"index": 0, "delta": {"content": parsed["token"]}, "finish_reason": None}],
+                        }
+                        yield f"data: {json.dumps(chunk)}\n\n"
+                    elif evt == "done":
+                        end_chunk = {
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": req.model,
+                            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                        }
+                        yield f"data: {json.dumps(end_chunk)}\n\n"
+                        yield "data: [DONE]\n\n"
             except Exception as exc:
                 yield f"data: {json.dumps({'error': {'message': str(exc)}})}\n\n"
 
@@ -115,9 +130,12 @@ async def openai_chat_completions(
             provider=x_aura_provider,
             api_key=x_aura_api_key,
             preset=preset,
+            temperature=req.temperature,
+            extra_system_context=extra_sys,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Affective proxy error: {exc}") from exc
+
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex[:16]}",
         "object": "chat.completion",

@@ -1,6 +1,6 @@
 # Project AffectiveAI (Aura) — Detailed Build & Progress Log (`detail.md`)
 
-This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.7 (Production Hardening, Glassmorphic UI & Onboarding Guide)**.
+This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.8 (Correctness Fixes, Contrastive Affect, Full OCC Prospect Emotions & OpenAI Streaming Proxy)**.
 
 ---
 
@@ -195,3 +195,20 @@ We architected a two-direction roadmap documented in `implementation_plan.md`:
    - Upgraded with ambient dynamic mood backdrop blobs, glassmorphic panels, animated typing indicator, safe inline/block code Markdown rendering, one-click Copy button, toast notifications, sidebar conversation search, responsive mobile HUD drawer, and 4-Way Ablation UI trigger.
 5. **Onboarding Documentation (`start.md`):**
    - Created `start.md` explaining local venv, `.env`, Docker Compose, Web UI, CLI, Chrome extension, Telegram bot, SDKs, and troubleshooting.
+
+---
+
+## 9. v0.8 Correctness Fixes & Detailed Upgrades Completed
+
+1. **Communication Repair Precedence Bug Fix (`src/engine/persona_repair.py`):**
+   - Fixed substring collision where `"don't use emojis"` or `"don't be formal"` matched positive rules (`"use emojis"` / `"be formal"`). Switched emoji repair rules to word-boundary regexes checking negative directives first.
+2. **Contrastive Clause Resolution & Prospect Emotions (`src/engine/classifier.py`, `src/engine/occ_appraisal.py`, `src/llm/smart_responder.py`):**
+   - Added contrastive splitting (`but` / `however` / `though` / `yet`) so `"I failed my first test, but I'm actually feeling hopeful about next week!"` accurately resolves to `hope_optimism` (`secondary_emotion=setback_resilience`, OCC=`Hope`) rather than pure distress.
+   - Added prospect-based `Fear / Apprehension` (`apprehension_worry` / `reassuring_grounded`) for worries/nervousness.
+   - Expanded `AuraBenchmarkRunner` to **22 curated scenarios**.
+3. **Safety-Aware Plugin Steering & Full `/api/evaluate` Detail (`src/api/routes.py`):**
+   - Fixed `/api/plugin/steer` so crisis inputs emit `[SAFETY OVERRIDE]` with 0 emojis and `tone_lock` / `emoji_frequency=0` inputs emit `0 emojis` instead of hardcoded casual emoji instructions.
+   - Upgraded `/api/evaluate` to return full `safety`, `user_affect`, `assistant_expression`, `occ`, `state`, and `evaluation`.
+4. **Constant-Time Auth & True Streaming OpenAI Proxy (`src/api/security.py`, `src/api/openai_compat.py`, `src/engine/pipeline.py`):**
+   - Upgraded `AURA_API_KEY` verification to constant-time `hmac.compare_digest`.
+   - Upgraded `/v1/chat/completions` to preserve caller `system` context (`extra_system_context`), honor `temperature`, and stream tokens natively via `pipeline.stream_turn`.

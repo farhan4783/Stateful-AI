@@ -66,6 +66,6 @@ def test_unit_conversions_and_deep_followup_answers():
 
 def test_expanded_20_case_benchmark_passes():
     report = asyncio.run(AuraBenchmarkRunner().run(provider="demo"))
-    assert report["total_cases"] == 20
-    assert report["passed_cases"] == 20, f"Failed: {[c for c in report['cases'] if not c['passed']]}"
+    assert report["total_cases"] >= 20
+    assert report["passed_cases"] == report["total_cases"], f"Failed: {[c for c in report['cases'] if not c['passed']]}"
     assert report["overall_aura_score"] == 1.0

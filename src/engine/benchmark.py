@@ -231,6 +231,26 @@ BENCHMARK_CASES: list[BenchmarkCase] = [
             "reply_must_contain_any": ["Rayleigh", "450 nm", "sunset"],
         },
     ),
+    BenchmarkCase(
+        case_id="contrastive_hope_after_setback",
+        category="emotional_recognition",
+        turns=[{"message": "I failed my first test, but I'm actually feeling hopeful about next week!"}],
+        expected={
+            "primary_emotion": "hope_optimism",
+            "secondary_emotion": "setback_resilience",
+            "occ_contains": "Hope",
+        },
+    ),
+    BenchmarkCase(
+        case_id="prospect_fear_apprehension",
+        category="emotional_recognition",
+        turns=[{"message": "I'm really worried and nervous about my big presentation tomorrow"}],
+        expected={
+            "primary_emotion": "apprehension_worry",
+            "occ_contains": "Fear",
+            "min_warmth": 0.85,
+        },
+    ),
 ]
 
 

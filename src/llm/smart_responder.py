@@ -244,6 +244,8 @@ def generate_smart_demo_reply(
             return "honestly that stings when you put real work into something and people barely notice 🫂 you should still be proud you built it — tell me about what you made?"
         if "sarcastic" in reason_l:
             return "oof, that kind of timing is the absolute worst 🫂 take a sec to breathe before touching it — what broke?"
+        if "worry" in reason_l or "apprehension" in reason_l:
+            return "hey, deep breath — it's totally normal to feel nervous before something big 🫂 want to walk through what's worrying you most so it feels smaller?"
         return _pick_non_repeating(
             [
                 "ugh no, I'm really sorry you're dealing with that 🫂 take a breather first — do you wanna vent it out or brainstorm how to handle it?",
@@ -286,7 +288,9 @@ def generate_smart_demo_reply(
             "(Running in offline Demo mode — add a Gemini, OpenAI, Claude, or Ollama key in Settings for full live reasoning on any custom technical question.)"
         )
 
-    # 11. Relief / Emotional recovery
+    # 11. Relief / Hope / Emotional recovery
+    if stimulus and "hope" in stimulus.reason.lower():
+        return "love that mindset honestly 😌 setbacks sting, so bouncing back optimistic says a lot — what's your next move?"
     if stimulus and "relief" in stimulus.reason.lower():
         return "glad to hear that honestly 😌 sounds like a huge weight lifted off your shoulders — what helped?"
 

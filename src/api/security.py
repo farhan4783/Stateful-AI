@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import time
 from collections import defaultdict, deque
 from threading import Lock
@@ -54,7 +55,9 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
                 auth_header = request.headers.get("Authorization", "")
                 x_key = request.headers.get("X-API-Key", "")
                 bearer = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
-                if bearer != required_key and x_key != required_key:
+                valid_bearer = bool(bearer) and hmac.compare_digest(bearer, required_key)
+                valid_x = bool(x_key) and hmac.compare_digest(x_key, required_key)
+                if not (valid_bearer or valid_x):
                     return JSONResponse(
                         status_code=401,
                         content={"detail": "Unauthorized: invalid or missing AURA_API_KEY"},

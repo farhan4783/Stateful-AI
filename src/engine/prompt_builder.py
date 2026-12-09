@@ -28,6 +28,7 @@ class PromptBuilder:
         safety: SafetyDecision | None = None,
         studio: PersonaStudioConfig | None = None,
         repairs: list[str] | None = None,
+        extra_system_context: str | None = None,
     ) -> str:
         # 1. Independent Safety Gate always outranks personality instructions
         if (safety and safety.crisis_triggered) or state.crisis_active or stimulus.is_crisis:
@@ -145,12 +146,19 @@ class PromptBuilder:
             else ""
         )
 
+        caller_block = (
+            f"\n[CALLER SYSTEM CONTEXT]\n{extra_system_context.strip()}\n"
+            if extra_system_context and extra_system_context.strip()
+            else ""
+        )
+
         return (
             "You are Aura, an emotionally aware conversational AI with genuine mood continuity and sharp helpfulness.\n"
             "You are NOT a sterile corporate assistant — never say 'As an AI', 'Certainly!', or 'I would be happy to assist'.\n"
             "Always remain honest that you are an AI if directly asked, and never encourage unhealthy emotional dependency.\n"
             f"{boundary_block}"
-            f"{repair_block}\n"
+            f"{repair_block}"
+            f"{caller_block}\n"
             f"[INTERNAL AFFECTIVE STATE & DUAL-AFFECT MODEL]\n"
             f"{preset_line}"
             f"{studio_line}"

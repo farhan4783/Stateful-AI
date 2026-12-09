@@ -77,6 +77,8 @@ class AffectivePipeline:
         double_text: bool = False,
         studio_override: dict[str, Any] | None = None,
         elapsed_hours: float | None = None,
+        temperature: float | None = None,
+        extra_system_context: str | None = None,
     ) -> dict[str, Any]:
         session = self.store.get_or_create_session(session_id)
         sid = session["session_id"]
@@ -93,6 +95,8 @@ class AffectivePipeline:
         llm_cfg = LLMConfig.from_env_and_overrides(
             provider=provider, model=model, api_key=api_key, base_url=base_url
         )
+        if temperature is not None:
+            llm_cfg.temperature = max(0.0, min(2.0, float(temperature)))
 
         # 1. Independent Safety Gate (runs BEFORE emotion/persona compilation)
         safety: SafetyDecision = self.safety_gate.check_input(user_message)
@@ -146,6 +150,7 @@ class AffectivePipeline:
             safety=safety,
             studio=repaired_studio,
             repairs=repairs,
+            extra_system_context=extra_system_context,
         )
 
         # 6. Prepare in-memory window (persisted atomically on completion)
@@ -268,6 +273,8 @@ class AffectivePipeline:
         double_text: bool = False,
         studio_override: dict[str, Any] | None = None,
         elapsed_hours: float | None = None,
+        temperature: float | None = None,
+        extra_system_context: str | None = None,
     ) -> TurnResult:
         ctx = await self.prepare_turn(
             user_message=user_message,
@@ -283,6 +290,8 @@ class AffectivePipeline:
             double_text=double_text,
             studio_override=studio_override,
             elapsed_hours=elapsed_hours,
+            temperature=temperature,
+            extra_system_context=extra_system_context,
         )
 
         if ctx["safety"].crisis_triggered or ctx["next_state"].crisis_active:
@@ -313,6 +322,8 @@ class AffectivePipeline:
         emoji_intensity: str = "normal",
         double_text: bool = False,
         studio_override: dict[str, Any] | None = None,
+        temperature: float | None = None,
+        extra_system_context: str | None = None,
     ) -> AsyncIterator[str]:
         """Yields SSE-formatted events: meta -> token* -> done (with pre-stream safety gating)."""
         ctx = await self.prepare_turn(
@@ -328,6 +339,8 @@ class AffectivePipeline:
             emoji_intensity=emoji_intensity,
             double_text=double_text,
             studio_override=studio_override,
+            temperature=temperature,
+            extra_system_context=extra_system_context,
         )
 
         meta_payload = {
@@ -388,11 +401,14 @@ class AffectivePipeline:
         base_url: str | None = None,
         preset: str = "balanced",
         emoji_intensity: str = "normal",
+        temperature: float | None = None,
     ) -> dict[str, Any]:
         """A/B comparison: Standard unsteered robotic assistant vs Aura PAD-steered response."""
         llm_cfg = LLMConfig.from_env_and_overrides(
             provider=provider, model=model, api_key=api_key, base_url=base_url
         )
+        if temperature is not None:
+            llm_cfg.temperature = max(0.0, min(2.0, float(temperature)))
         safety = self.safety_gate.check_input(user_message)
         user_affect, assistant_expr, stimulus = await self._classify(user_message, llm_cfg, safety)
         base_state = self.state_machine.initial_state()
