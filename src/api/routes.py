@@ -17,6 +17,8 @@ from src.engine.state_machine import AffectiveState
 from src.memory.episodic import EpisodicMemoryStore
 from src.memory.session_store import SessionStore
 from src.observability.telemetry import metrics
+from src.training.dataset_validator import check_split_leakage, validate_jsonl_file, validate_jsonl_text
+from src.training.synthetic_generator import SEED_SCENARIOS, export_synthetic_datasets
 
 router = APIRouter(prefix="/api", tags=["affective"])
 
@@ -166,6 +168,40 @@ async def export_all_training_data(
             "Content-Disposition": f'attachment; filename="affective_all_{format}.jsonl"'
         },
     )
+
+
+@router.get("/training/readiness")
+async def training_readiness() -> dict[str, Any]:
+    store = get_store()
+    sft_txt = store.export_all_jsonl(fmt="sft", only_golden=False)
+    dpo_txt = store.export_all_jsonl(fmt="dpo", only_golden=False)
+    sft_rep = validate_jsonl_text(sft_txt, kind="sft").to_dict() if sft_txt.strip() else {"total_rows": 0, "passed": False}
+    dpo_rep = validate_jsonl_text(dpo_txt, kind="dpo").to_dict() if dpo_txt.strip() else {"total_rows": 0, "passed": False}
+    return {
+        "seed_scenarios_available": len(SEED_SCENARIOS),
+        "live_sft": sft_rep,
+        "live_dpo": dpo_rep,
+        "analytics": store.get_analytics(),
+    }
+
+
+@router.post("/training/bootstrap")
+async def bootstrap_training_datasets() -> dict[str, Any]:
+    from src.config import ROOT_DIR
+
+    out_dir = ROOT_DIR / "data" / "training"
+    paths = export_synthetic_datasets(out_dir)
+    sft_train_rep = validate_jsonl_file(paths["train_sft"], kind="sft").to_dict()
+    dpo_train_rep = validate_jsonl_file(paths["train_dpo"], kind="dpo").to_dict()
+    sft_leak = check_split_leakage(paths["train_sft"], paths["val_sft"], kind="sft")
+    dpo_leak = check_split_leakage(paths["train_dpo"], paths["val_dpo"], kind="dpo")
+    return {
+        "files": {k: str(v) for k, v in paths.items()},
+        "train_sft_validation": sft_train_rep,
+        "train_dpo_validation": dpo_train_rep,
+        "sft_leakage_count": len(sft_leak),
+        "dpo_leakage_count": len(dpo_leak),
+    }
 
 
 @router.get("/presets")

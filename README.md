@@ -1,40 +1,32 @@
-# Aura — AffectiveAI Platform (v0.7)
+# Aura — AffectiveAI Platform (v0.9)
 
-> **New here?** See [start.md](start.md) for a step-by-step setup & launch guide, or [detail.md](detail.md) for the full technical progress log.
+> **New here?** See [start.md](start.md) for a step-by-step setup & launch guide, [detail.md](detail.md) for the complete technical log, or [upgrade.md](upgrade.md) for upcoming roadmap waves.
 
-Stateful emotional & expressive conversational AI platform built around **3D PAD Mood Physics**, **OCC Cognitive Appraisal**, **Cross-Session Episodic Memory**, **Emotion-Modulated Voice**, an **OpenAI-Compatible `/v1` Proxy**, a **Telegram Bot**, a **Chrome Extension Plugin**, and a **DPO/SFT Training Flywheel**.
+Stateful emotional & expressive conversational AI platform built around **Time-Decay 3D PAD Mood Physics**, **OCC Cognitive Appraisal**, **Dual Affect Separation**, an **Independent Safety Gate**, **Normalized Episodic Memory**, **OpenAI-Compatible `/v1` Proxy**, a **22-Case Evaluation Benchmark**, and a **Validated QLoRA/DPO Training Flywheel**.
 
 ## What's Inside
-- **PAD + OCC Emotion Engine (`src/engine/`):** Tracks Pleasure, Arousal, Dominance, inertia/decay, rapport closeness (`0.0–1.0`), and OCC appraisal labels.
-- **Natural Emoji & Double-Texting Sanitizer (`src/engine/sanitizer.py`):** Removes corporate filler and corporate sparkle emojis, enforces reaction emoji density, drops emojis on technical/crisis messages, and supports realistic multi-bubble double-texting.
-- **Automated Evaluator (`src/engine/evaluator.py`) & A/B Compare (`/api/compare`):** Benchmarks Aura's human-like replies against standard corporate AI replies.
-- **Cross-Session Episodic Memory (`src/memory/episodic.py`):** Extracts & recalls user identity, projects, preferences, and emotional milestones across sessions.
-- **Drop-In OpenAI `/v1/chat/completions` Proxy (`src/api/openai_compat.py`):** Point any OpenAI SDK, Cursor, or OpenWebUI client to `http://127.0.0.1:8000/v1` (models: `aura-affective`, `aura-hype-coach`, `aura-night-listener`, `aura-witty-techie`).
-- **Mood Aura Web UI (`frontend/`):** Live SSE token streaming, SVG PAD trajectory chart, Web Speech voice input + PAD-modulated TTS, A/B Comparison modal, and Platform Analytics + Global SFT/DPO Export.
-- **Chrome Extension (`extension/`):** Adds floating **Aura Steer** and **Humanize Reply** buttons on `chatgpt.com`, `claude.ai`, and `gemini.google.com`.
-- **Telegram Bot (`bot_telegram.py`):** Async Telegram adapter with `/mood`, `/preset`, double-texting, and persistent memory.
-- **Phase-2 Training Flywheel (`src/training/`):** Synthetic dataset bootstrap (`synthetic_generator.py`) + QLoRA SFT/DPO trainer (`train_qlora_dpo.py`).
+- **Affective Intelligence Engine (`src/engine/`):** Multi-dimensional affect analysis (`user_affect` vs `assistant_expression`), negation & sarcasm handling, contrastive clause resolution, time-based PAD decay, OCC appraisal, Persona Studio + Communication Repair, and syntax-aware output calibration.
+- **Independent Safety Gate (`src/engine/safety.py`):** Crisis helpline override and anti-delusion/AI-honesty boundaries independent of persona presets.
+- **22-Case Benchmark & 4-Way Ablation (`src/engine/benchmark.py`, `src/engine/evaluator.py`):** Compares unsteered baseline vs prompt-only vs prompt+PAD vs Full Aura (`+0.429` lift).
+- **Hybrid Memory & Privacy (`src/memory/`):** Normalized semantic/episodic facts with `fact_key` superseding, TTL expiration, character 3-gram + keyword retrieval, PII redaction, and user edit/reset controls.
+- **Resilient Middleware & SDKs (`src/api/`, `src/llm/`, `sdk/`):** Connection-pooled LLM adapters (Gemini, OpenAI, Anthropic, Ollama, offline Smart Responder) with circuit breaker & retries, `/api/ready` & `/api/metrics`, `AURA_API_KEY` + rate limiting, OpenAI `/v1/chat/completions`, plus Python & JS SDKs.
+- **Multi-Channel Interfaces:** Glassmorphic Mood Aura Web UI (`frontend/`), Terminal CLI (`cli_test.py`), Chrome Extension (`extension/`), and Telegram Bot (`bot_telegram.py`).
+- **Validated Phase-2 Training Flywheel (`src/training/`):** 26-scenario train/val dataset generator (`synthetic_generator.py`), schema/PII/leakage validator (`dataset_validator.py`), and QLoRA SFT/DPO trainer + Ollama `Modelfile` exporter (`train_qlora_dpo.py`).
 
 ## Quick Start
 
-### 1. Start the Server & Web UI
 ```powershell
-& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" -m uvicorn src.api.main:app --reload --port 8000
-```
-Open `http://127.0.0.1:8000` in your browser.
+# 1. Start the Server & Web UI
+python -m uvicorn src.api.main:app --reload --port 8000
 
-### 2. Run the Telegram Bot (Optional)
-```powershell
-& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" bot_telegram.py --token YOUR_TELEGRAM_BOT_TOKEN
-```
+# 2. Run the Interactive CLI
+python cli_test.py --preset balanced
 
-### 3. Run the CLI or Generate Phase-2 Seed Datasets
-```powershell
-& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" cli_test.py --preset balanced
-& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" -m src.training.synthetic_generator
-```
+# 3. Bootstrap & Validate Phase-2 Seed Datasets
+python -m src.training.synthetic_generator
+python -m src.training.dataset_validator --path data/training/train_dpo.jsonl --kind dpo
 
-### 4. Run Full Test Suite
-```powershell
-& "C:\Users\Acer\AppData\Local\Python\pythoncore-3.14-64\python.exe" -m pytest -v
+# 4. Run Full Test Suite & 22-Case Benchmark
+python -m pytest -v
+python -m src.engine.benchmark
 ```

@@ -105,8 +105,8 @@ class EpisodicMemoryStore:
         """Extract clean third-person normalized facts + optional fact_key for superseding."""
         results: list[tuple[str | None, str, str, str, float, float, int | None]] = []
 
-        # 1. Name
-        m = re.search(r"\bmy name is ([A-Za-z][A-Za-z0-9_-]{1,24})\b", cleaned, re.IGNORECASE)
+        # 1. Name ("my name is X" or "call me X")
+        m = re.search(r"\b(?:my name is|call me) ([A-Za-z][A-Za-z0-9_-]{1,24})\b", cleaned, re.IGNORECASE)
         if m:
             name = m.group(1).strip()
             results.append(("identity:name", "identity", "semantic", f"User's name is {name}", 0.96, 0.95, None))

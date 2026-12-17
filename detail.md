@@ -1,6 +1,6 @@
 # Project AffectiveAI (Aura) — Detailed Build & Progress Log (`detail.md`)
 
-This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.8 (Correctness Fixes, Contrastive Affect, Full OCC Prospect Emotions & OpenAI Streaming Proxy)**.
+This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.9 (Phase-2 Training Pipeline Refinement, Dataset Validator & Future Roadmap)**.
 
 ---
 
@@ -212,3 +212,18 @@ We architected a two-direction roadmap documented in `implementation_plan.md`:
 4. **Constant-Time Auth & True Streaming OpenAI Proxy (`src/api/security.py`, `src/api/openai_compat.py`, `src/engine/pipeline.py`):**
    - Upgraded `AURA_API_KEY` verification to constant-time `hmac.compare_digest`.
    - Upgraded `/v1/chat/completions` to preserve caller `system` context (`extra_system_context`), honor `temperature`, and stream tokens natively via `pipeline.stream_turn`.
+
+---
+
+## 10. v0.9 Fine-Tuning Pipeline Refinement & `upgrade.md`
+
+1. **CI Packaging Fix (`pyproject.toml`, `.github/workflows/ci.yml`):**
+   - Added `pythonpath = ["."]` under `[tool.pytest.ini_options]` and updated CI to run `python -m pytest -v`, resolving clean-runner `ModuleNotFoundError: No module named 'src'`.
+2. **Expanded 26-Scenario Train/Val Dataset Generator (`src/training/synthetic_generator.py`):**
+   - Expanded from 6 to **26 curated scenarios** across all 5 PAD archetypes, mixed emotions, contrastive hope/fear, sarcasm, negation recovery, communication repair, serious technical Q&A, and safety boundaries, emitting deterministic `train_sft`, `val_sft`, `train_dpo`, and `val_dpo` JSONL splits with PAD+OCC conditioning tags.
+3. **Dataset Quality & Safety Validator (`src/training/dataset_validator.py`):**
+   - Added `validate_jsonl_file`, `validate_jsonl_text`, and `check_split_leakage` verifying JSON schema, duplicate prompts, PII/secret leakage, corporate phrase contamination, and zero train/val overlap.
+4. **Refined QLoRA SFT/DPO Trainer (`src/training/train_qlora_dpo.py`):**
+   - Upgraded with `SFTConfig`/`DPOConfig`, 4-bit NF4 `BitsAndBytesConfig`, cosine LR schedule, validation split evaluation, adapter merging (`--merge-adapter`), and `write_ollama_modelfile()` generation.
+5. **Training Readiness API, UI Controls & Roadmap (`src/api/routes.py`, `frontend/`, `upgrade.md`):**
+   - Added `GET /api/training/readiness`, `POST /api/training/bootstrap`, Analytics modal `Validate & Seed Dataset` action, `"call me <name>"` recognition, updated `README.md`, and created `upgrade.md` covering Waves 1–4.

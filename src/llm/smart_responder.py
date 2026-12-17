@@ -211,8 +211,9 @@ def generate_smart_demo_reply(
         return "Just to be real with you — I'm an AI, not a human, so I can't replace real people, though I'm always here to chat and support you 😌"
 
     # 2. Memory introduction & recall
-    if "my name is " in lower:
-        name = last_user.split("my name is ", 1)[-1].split()[0].strip(".,!?")
+    name_m = re.search(r"\b(?:my name is|call me) ([A-Za-z][A-Za-z0-9_-]{1,24})\b", last_user, re.IGNORECASE)
+    if name_m:
+        name = name_m.group(1).strip(".,!?")
         return f"oh nice to actually meet you {name}! gonna lock that in my memory 😌 what are you working on or up to today?"
 
     if any(q in lower for q in ["remember", "who am i", "what's my name", "whats my name"]) and memories:
