@@ -251,3 +251,14 @@ We architected a two-direction roadmap documented in `implementation_plan.md`:
    - Added `format_multiturn_sft_messages()`, chained `--stage all` (`SFT -> merge -> DPO`), CPU `--dry-run` pre-flight dataset/split verification (`prepare_training_plan()`), `training_manifest.json`, vLLM serving config (`vllm_serve.json`), and `llama.cpp` `Q4_K_M` GGUF conversion/quantization script (`export_gguf.sh`).
 3. **Automated Benchmark-Gated Promotion & UI Controls (`src/training/release_gate.py`, `POST /api/training/release-gate`, `frontend/`):**
    - Implemented `ModelReleaseGate` and `evaluate_live_release_gate()` blocking checkpoint promotion (`BLOCKED`, CLI exit `1`) unless `100%` safety, positive naturalness/benchmark lift over unsteered base weights, and Phase-1 parity hold, writing `release_manifest.json` on `PROMOTED` and surfacing **Distill SFT+DPO** and **Release Gate** controls in the Analytics modal.
+
+---
+
+## 13. v1.2-Wave3 Upgrades Completed (from `upgrade.md`)
+
+1. **Pluggable Cache & PostgreSQL+pgvector Backend (`src/memory/backend.py`, `src/api/security.py`):**
+   - Added `InMemoryCacheBackend` (default) and `RedisCacheBackend` (`AURA_REDIS_URL`) for distributed rate limiting, hot PAD state caching, and idempotency keys, plus `PostgresPgVectorStore` DDL (`users`, `sessions`, `messages`, `episodic_memories` with `vector(128)` + HNSW cosine index) and parameterized recall queries.
+2. **JWT Authentication, Tenant Isolation & Privacy Governance (`src/api/auth.py`, `src/memory/session_store.py`, `src/memory/episodic.py`, `src/api/routes.py`):**
+   - Added salted PBKDF2-SHA256 passwords and HMAC-SHA256 JWT tokens (`/api/auth/register`, `/api/auth/login`, `/api/auth/me`), strict `user_id` isolation across sessions, episodic memories (`UNIQUE(user_id, summary)`), and analytics, plus opt-in training consent (`PATCH /api/privacy/consent`, `/api/export/all?respect_consent=true`), portability export (`GET /api/privacy/export`), and GDPR one-click erasure (`DELETE /api/privacy/user-data`).
+3. **Prometheus `/metrics` & Stage Span Tracing (`src/observability/telemetry.py`, `src/engine/pipeline.py`, `src/api/main.py`):**
+   - Added `GET /metrics` in Prometheus `0.0.4` format (`aura_requests_total`, `aura_request_latency_seconds` histogram, `aura_llm_retries_total`, `aura_circuit_breaker_open`, `aura_safety_triggers_total`, `aura_stage_duration_ms_avg`) and `TraceCollector` spans across every stage of `AffectivePipeline`.

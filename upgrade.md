@@ -37,20 +37,17 @@ This document details **every high-value next upgrade** we can build to take Aur
 
 ---
 
-## Wave 3: Multi-Tenant Production Scale & Enterprise Governance
+## Wave 3: Multi-Tenant Production Scale & Enterprise Governance *(Implemented in v1.2-wave3)*
 *Scaling from single-node SQLite to multi-user cloud deployment.*
 
-### 3.1 PostgreSQL + `pgvector` + Redis Session Store
-- **Current state:** Single-node SQLite with WAL mode, optimistic session `version`, and in-process sliding-window rate limiter.
-- **Upgrade:** Introduce a `StorageBackend` interface with a **PostgreSQL + `pgvector`** implementation (using `psycopg2`/`asyncpg` + `pgvector` already in environment) and **Redis** for distributed rate limiting, hot PAD session state, and cross-worker idempotency keys.
+### 3.1 PostgreSQL + `pgvector` + Redis Session Store ✅
+- Implemented `CacheBackend` (`InMemoryCacheBackend` default + `RedisCacheBackend` via `AURA_REDIS_URL`) and `PostgresPgVectorStore` DDL/HNSW cosine-distance query adapter in `src/memory/backend.py`, wired into `SecurityAndRateLimitMiddleware` (`src/api/security.py`), `AffectivePipeline.cache`, and `/api/ready`.
 
-### 3.2 User Accounts, JWT / OAuth2 & Per-User Memory Isolation
-- **Current state:** Optional single shared `AURA_API_KEY` and shared episodic memory table.
-- **Upgrade:** Add user authentication (JWT / OAuth2), strict `user_id` tenant isolation across all sessions, episodic memories, and analytics, plus explicit per-user **Training Consent Opt-In** and GDPR-style **One-Click Delete All User Data**.
+### 3.2 User Accounts, JWT Auth & Per-User Memory Isolation / Privacy Governance ✅
+- Implemented PBKDF2-SHA256 salted password hashing + HMAC-SHA256 JWT tokens in `src/api/auth.py` (`AURA_JWT_SECRET`, `AURA_REQUIRE_AUTH`), `users` table + strict `user_id` scoping across sessions and `(user_id, summary)` episodic memory namespaces, plus `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, `PATCH /api/privacy/consent`, `GET /api/privacy/export`, and `DELETE /api/privacy/user-data`.
 
-### 3.3 Prometheus Metrics & OpenTelemetry Tracing
-- **Current state:** Structured JSON logs + `/api/metrics` JSON snapshot.
-- **Upgrade:** Expose `/metrics` in **Prometheus** format (`aura_request_latency_seconds`, `aura_llm_retries_total`, `aura_circuit_breaker_open`, `aura_safety_triggers_total`) and OpenTelemetry spans across `SafetyGate -> Classifier -> PAD -> LLM -> Sanitizer`.
+### 3.3 Prometheus Metrics & OpenTelemetry-Compatible Span Tracing ✅
+- Exposed `GET /metrics` in Prometheus `0.0.4` exposition format (`aura_requests_total`, `aura_request_latency_seconds` histogram, `aura_llm_retries_total`, `aura_circuit_breaker_open`, `aura_safety_triggers_total`, `aura_stage_duration_ms_avg`) and added `TraceCollector` stage spans (`safety_gate.input` -> `classifier.analyze` -> `memory.recall_and_extract` -> `pad.step_and_occ` -> `prompt.compile` -> `llm.generate` -> `safety_gate.output` -> `sanitizer.calibrate` -> `evaluator.score`) in `src/observability/telemetry.py`.
 
 ---
 

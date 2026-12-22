@@ -114,6 +114,11 @@ class ProviderCircuitBreaker:
         if count >= self.failure_threshold:
             self._opened_until[provider] = time.monotonic() + self.cooldown_seconds
 
+    def snapshot(self) -> dict[str, bool]:
+        now = time.monotonic()
+        providers = ["demo", "openai", "gemini", "anthropic", "ollama"]
+        return {p: self._opened_until.get(p, 0.0) > now for p in providers}
+
 
 class UnifiedLLMClient:
     """Async adapter with connection pooling, circuit breaker, and exponential-backoff retries."""
@@ -121,6 +126,10 @@ class UnifiedLLMClient:
     RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
     _shared_client: httpx.AsyncClient | None = None
     _circuit_breaker = ProviderCircuitBreaker()
+
+    @classmethod
+    def circuit_breaker_snapshot(cls) -> dict[str, bool]:
+        return cls._circuit_breaker.snapshot()
 
     @classmethod
     def get_http_client(cls) -> httpx.AsyncClient:

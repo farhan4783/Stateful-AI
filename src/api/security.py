@@ -1,38 +1,26 @@
-"""API security middleware: optional Bearer/API-key auth and sliding-window rate limiting."""
+"""API security middleware: optional Bearer/API-key auth and Memory/Redis sliding-window rate limiting."""
 
 from __future__ import annotations
 
 import hmac
-import time
-from collections import defaultdict, deque
-from threading import Lock
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from src.config import get_setting
+from src.memory.backend import CacheBackend, InMemoryCacheBackend, build_cache_backend
 
 
 class SlidingWindowRateLimiter:
-    """In-memory per-IP sliding window rate limiter."""
+    """Sliding-window per-client rate limiter backed by InMemoryCacheBackend or RedisCacheBackend."""
 
-    def __init__(self, rpm: int = 120) -> None:
+    def __init__(self, rpm: int = 120, cache: CacheBackend | None = None) -> None:
         self.rpm = max(1, rpm)
-        self._lock = Lock()
-        self._buckets: dict[str, deque[float]] = defaultdict(deque)
+        self.cache: CacheBackend = cache or InMemoryCacheBackend()
 
     def check(self, client_key: str) -> tuple[bool, int]:
-        now = time.monotonic()
-        cutoff = now - 60.0
-        with self._lock:
-            q = self._buckets[client_key]
-            while q and q[0] < cutoff:
-                q.popleft()
-            if len(q) >= self.rpm:
-                return False, 0
-            q.append(now)
-            return True, self.rpm - len(q)
+        return self.cache.check_rate_limit(client_key, self.rpm)
 
 
 class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
@@ -42,12 +30,13 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         rpm_raw = get_setting("AURA_RATE_LIMIT_RPM", "180")
         rpm = int(rpm_raw) if rpm_raw.isdigit() else 180
-        self.limiter = limiter or SlidingWindowRateLimiter(rpm=rpm)
+        cache = build_cache_backend()
+        self.limiter = limiter or SlidingWindowRateLimiter(rpm=rpm, cache=cache)
 
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
         protected = path.startswith("/api/") or path.startswith("/v1/")
-        public_paths = {"/api/health", "/api/ready", "/v1/models"}
+        public_paths = {"/api/health", "/api/ready", "/v1/models", "/metrics"}
 
         if protected and path not in public_paths:
             required_key = get_setting("AURA_API_KEY", "")

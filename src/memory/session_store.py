@@ -44,8 +44,18 @@ class SessionStore:
         with self._connect() as conn:
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id TEXT PRIMARY KEY,
+                    username TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    training_consent INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS sessions (
                     session_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL DEFAULT 'default',
                     title TEXT NOT NULL,
                     state_json TEXT NOT NULL,
                     version INTEGER NOT NULL DEFAULT 1,
@@ -85,6 +95,8 @@ class SessionStore:
                 """
             )
             sess_cols = {r["name"] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+            if "user_id" not in sess_cols:
+                conn.execute("ALTER TABLE sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default'")
             if "version" not in sess_cols:
                 conn.execute("ALTER TABLE sessions ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
             cols = {
@@ -94,20 +106,91 @@ class SessionStore:
             if "feedback" not in cols:
                 conn.execute("ALTER TABLE messages ADD COLUMN feedback TEXT")
 
-    def create_session(self, title: str = "New Chat", session_id: str | None = None) -> dict[str, Any]:
+    def create_user(self, username: str, password_hash: str, training_consent: bool = False) -> dict[str, Any]:
+        uid = f"usr_{uuid.uuid4().hex[:12]}"
+        now = _utc_now()
+        clean_name = username.strip()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO users (user_id, username, password_hash, training_consent, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (uid, clean_name, password_hash, 1 if training_consent else 0, now, now),
+            )
+        return {
+            "user_id": uid,
+            "username": clean_name,
+            "training_consent": training_consent,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def get_user_by_username(self, username: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT user_id, username, password_hash, training_consent, created_at, updated_at "
+                "FROM users WHERE LOWER(username) = LOWER(?)",
+                (username.strip(),),
+            ).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        d["training_consent"] = bool(d["training_consent"])
+        return d
+
+    def get_user(self, user_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT user_id, username, training_consent, created_at, updated_at FROM users WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        if row is None:
+            if user_id == "default":
+                return {"user_id": "default", "username": "default", "training_consent": False}
+            return None
+        d = dict(row)
+        d["training_consent"] = bool(d["training_consent"])
+        return d
+
+    def set_user_training_consent(self, user_id: str, consent: bool) -> dict[str, Any] | None:
+        now = _utc_now()
+        with self._connect() as conn:
+            existing = conn.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            if existing is None:
+                if user_id != "default":
+                    return None
+                conn.execute(
+                    """
+                    INSERT INTO users (user_id, username, password_hash, training_consent, created_at, updated_at)
+                    VALUES ('default', 'default', '', ?, ?, ?)
+                    """,
+                    (1 if consent else 0, now, now),
+                )
+            else:
+                conn.execute(
+                    "UPDATE users SET training_consent = ?, updated_at = ? WHERE user_id = ?",
+                    (1 if consent else 0, now, user_id),
+                )
+        return self.get_user(user_id)
+
+    def create_session(
+        self, title: str = "New Chat", session_id: str | None = None, user_id: str = "default"
+    ) -> dict[str, Any]:
         sid = session_id or uuid.uuid4().hex[:12]
         initial = self.state_machine.initial_state().to_dict()
         now = _utc_now()
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO sessions (session_id, title, state_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO sessions (session_id, user_id, title, state_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (sid, title, json.dumps(initial), now, now),
+                (sid, user_id, title, json.dumps(initial), now, now),
             )
         return {
             "session_id": sid,
+            "user_id": user_id,
             "title": title,
             "state": initial,
             "created_at": now,
@@ -115,11 +198,17 @@ class SessionStore:
             "messages": [],
         }
 
-    def get_session(self, session_id: str) -> dict[str, Any] | None:
+    def get_session(self, session_id: str, user_id: str | None = None) -> dict[str, Any] | None:
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
-            ).fetchone()
+            if user_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM sessions WHERE session_id = ? AND user_id = ?",
+                    (session_id, user_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
+                ).fetchone()
             if row is None:
                 return None
 
@@ -146,6 +235,7 @@ class SessionStore:
 
         return {
             "session_id": row["session_id"],
+            "user_id": row["user_id"] if "user_id" in row.keys() else "default",
             "title": row["title"],
             "version": row["version"] if "version" in row.keys() else 1,
             "state": json.loads(row["state_json"]),
@@ -154,31 +244,37 @@ class SessionStore:
             "messages": messages,
         }
 
-    def get_or_create_session(self, session_id: str | None = None) -> dict[str, Any]:
+    def get_or_create_session(self, session_id: str | None = None, user_id: str = "default") -> dict[str, Any]:
         if session_id:
-            existing = self.get_session(session_id)
+            existing = self.get_session(session_id, user_id=user_id)
             if existing is not None:
                 return existing
-            return self.create_session(session_id=session_id)
-        return self.create_session()
+            # Prevent overwriting another tenant's session_id if collision happens
+            if self.get_session(session_id) is not None:
+                return self.create_session(user_id=user_id)
+            return self.create_session(session_id=session_id, user_id=user_id)
+        return self.create_session(user_id=user_id)
 
-    def list_sessions(self, query: str | None = None) -> list[dict[str, Any]]:
+    def list_sessions(self, query: str | None = None, user_id: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if user_id is not None:
+                clauses.append("user_id = ?")
+                params.append(user_id)
             if query and query.strip():
-                like = f"%{query.strip()}%"
-                rows = conn.execute(
-                    "SELECT session_id, title, state_json, created_at, updated_at "
-                    "FROM sessions WHERE title LIKE ? ORDER BY updated_at DESC",
-                    (like,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT session_id, title, state_json, created_at, updated_at "
-                    "FROM sessions ORDER BY updated_at DESC"
-                ).fetchall()
+                clauses.append("title LIKE ?")
+                params.append(f"%{query.strip()}%")
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            rows = conn.execute(
+                f"SELECT session_id, user_id, title, state_json, created_at, updated_at "
+                f"FROM sessions {where_sql} ORDER BY updated_at DESC",
+                tuple(params),
+            ).fetchall()
         return [
             {
                 "session_id": r["session_id"],
+                "user_id": r["user_id"] if "user_id" in r.keys() else "default",
                 "title": r["title"],
                 "state": json.loads(r["state_json"]),
                 "created_at": r["created_at"],
@@ -327,17 +423,56 @@ class SessionStore:
                 )
         return points
 
-    def reset_relationship(self, session_id: str) -> dict[str, Any] | None:
+    def export_user_privacy_bundle(self, user_id: str) -> dict[str, Any]:
+        sessions_meta = self.list_sessions(user_id=user_id)
+        full_sessions = [self.get_session(s["session_id"], user_id=user_id) for s in sessions_meta]
+        full_sessions = [s for s in full_sessions if s is not None]
+        return {
+            "user": self.get_user(user_id),
+            "total_sessions": len(full_sessions),
+            "total_messages": sum(len(s["messages"]) for s in full_sessions),
+            "sessions": full_sessions,
+        }
+
+    def delete_user_sessions_and_account(self, user_id: str, delete_account: bool = False) -> dict[str, Any]:
+        with self._connect() as conn:
+            sids = [
+                r["session_id"]
+                for r in conn.execute("SELECT session_id FROM sessions WHERE user_id = ?", (user_id,)).fetchall()
+            ]
+            deleted_msgs = 0
+            for sid in sids:
+                cur_m = conn.execute("DELETE FROM messages WHERE session_id = ?", (sid,))
+                deleted_msgs += int(cur_m.rowcount)
+            cur_s = conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            deleted_account = False
+            if delete_account and user_id != "default":
+                cur_u = conn.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
+                deleted_account = cur_u.rowcount > 0
+        return {
+            "deleted_sessions": int(cur_s.rowcount),
+            "deleted_messages": deleted_msgs,
+            "deleted_account": deleted_account,
+        }
+
+    def reset_relationship(self, session_id: str, user_id: str | None = None) -> dict[str, Any] | None:
         """Reset rapport, mood trajectory state, and persona repair overrides back to baseline."""
-        session = self.get_session(session_id)
+        session = self.get_session(session_id, user_id=user_id)
         if not session:
             return None
         fresh = self.state_machine.initial_state()
         self.update_state(session_id, fresh)
-        return self.get_session(session_id)
+        return self.get_session(session_id, user_id=user_id)
 
-    def delete_session(self, session_id: str) -> bool:
+    def delete_session(self, session_id: str, user_id: str | None = None) -> bool:
         with self._connect() as conn:
+            if user_id is not None:
+                own = conn.execute(
+                    "SELECT 1 FROM sessions WHERE session_id = ? AND user_id = ?",
+                    (session_id, user_id),
+                ).fetchone()
+                if own is None:
+                    return False
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             cur = conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
             return cur.rowcount > 0
@@ -420,11 +555,25 @@ class SessionStore:
                 lines.append(json.dumps(record, ensure_ascii=False))
         return "\n".join(lines)
 
-    def export_all_jsonl(self, fmt: str = "sft", only_golden: bool = False) -> str:
-        """Export PII-redacted training pairs across all sessions in the platform."""
-        sessions = self.list_sessions()
+    def export_all_jsonl(
+        self,
+        fmt: str = "sft",
+        only_golden: bool = False,
+        user_id: str | None = None,
+        respect_consent: bool = False,
+    ) -> str:
+        """Export PII-redacted training pairs across sessions (filtered by tenant and/or consent)."""
+        sessions = self.list_sessions(user_id=user_id)
+        consent_cache: dict[str, bool] = {}
         all_lines: list[str] = []
         for s in sessions:
+            uid = s.get("user_id", "default")
+            if respect_consent:
+                if uid not in consent_cache:
+                    u = self.get_user(uid)
+                    consent_cache[uid] = bool(u and u.get("training_consent"))
+                if not consent_cache[uid]:
+                    continue
             sid = s["session_id"]
             if only_golden:
                 session = self.get_session(sid)
@@ -459,13 +608,27 @@ class SessionStore:
                     all_lines.extend(chunk.splitlines())
         return "\n".join(all_lines)
 
-    def get_analytics(self) -> dict[str, Any]:
-        """Compute platform-wide affective telemetry and flywheel curation stats."""
+    def get_analytics(self, user_id: str | None = None) -> dict[str, Any]:
+        """Compute affective telemetry and flywheel curation stats (optionally scoped to user_id)."""
         with self._connect() as conn:
-            total_sessions = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-            rows = conn.execute(
-                "SELECT role, state_json, feedback FROM messages"
-            ).fetchall()
+            if user_id is not None:
+                total_sessions = conn.execute(
+                    "SELECT COUNT(*) FROM sessions WHERE user_id = ?", (user_id,)
+                ).fetchone()[0]
+                rows = conn.execute(
+                    """
+                    SELECT m.role, m.state_json, m.feedback
+                    FROM messages m
+                    JOIN sessions s ON s.session_id = m.session_id
+                    WHERE s.user_id = ?
+                    """,
+                    (user_id,),
+                ).fetchall()
+            else:
+                total_sessions = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+                rows = conn.execute(
+                    "SELECT role, state_json, feedback FROM messages"
+                ).fetchall()
 
         total_turns = 0
         golden = 0

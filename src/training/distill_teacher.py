@@ -116,6 +116,7 @@ class DistillationConfig:
     min_judge_score: float = 3.8
     val_ratio: float = 0.2
     include_live_golden: bool = True
+    respect_consent: bool = False
     extra_prompts: list[str] = field(default_factory=list)
 
 
@@ -405,7 +406,9 @@ async def run_distillation(
     # Optionally merge consented high-quality live golden turns from SessionStore
     live_merged_count = 0
     if config.include_live_golden and live_store is not None:
-        raw_golden_sft = live_store.export_all_jsonl(fmt="sft", only_golden=True)
+        raw_golden_sft = live_store.export_all_jsonl(
+            fmt="sft", only_golden=True, respect_consent=config.respect_consent
+        )
         for line in raw_golden_sft.splitlines():
             if not line.strip():
                 continue

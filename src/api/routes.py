@@ -5,16 +5,23 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from src.api.auth import (
+    create_access_token,
+    get_optional_user_id,
+    hash_password,
+    verify_password,
+)
 from src.config import get_emotion_profiles, get_emoji_rules
 from src.engine.benchmark import AuraBenchmarkRunner
 from src.engine.judge import AffectiveJudge
 from src.engine.pipeline import AffectivePipeline
 from src.engine.sanitizer import OutputSanitizer
 from src.engine.state_machine import AffectiveState
+from src.memory.backend import PostgresConfig, build_cache_backend
 from src.memory.episodic import EpisodicMemoryStore
 from src.memory.session_store import SessionStore
 from src.observability.telemetry import metrics
@@ -146,6 +153,21 @@ class PluginSanitizeRequest(BaseModel):
     emoji_intensity: Literal["low", "normal", "expressive"] = "normal"
 
 
+class AuthRegisterRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=64)
+    password: str = Field(..., min_length=6, max_length=128)
+    training_consent: bool = False
+
+
+class AuthLoginRequest(BaseModel):
+    username: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
+
+
+class ConsentRequest(BaseModel):
+    training_consent: bool
+
+
 @router.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok", "service": "affective-ai", "version": "0.7.0"}
@@ -165,8 +187,77 @@ async def readiness(request: Request) -> dict[str, Any]:
         "status": "ready",
         "database": "ok",
         "config": "ok",
+        "storage_backend": PostgresConfig.from_env().backend,
+        "cache_backend": build_cache_backend().backend_name,
         "uptime_seconds": uptime_s,
     }
+
+
+@router.post("/auth/register")
+async def register_user(req: AuthRegisterRequest) -> dict[str, Any]:
+    store = get_store()
+    if store.get_user_by_username(req.username) is not None:
+        raise HTTPException(status_code=409, detail="Username already exists")
+    user = store.create_user(
+        username=req.username,
+        password_hash=hash_password(req.password),
+        training_consent=req.training_consent,
+    )
+    token = create_access_token(user_id=user["user_id"], username=user["username"])
+    return {"user": user, "access_token": token, "token_type": "bearer"}
+
+
+@router.post("/auth/login")
+async def login_user(req: AuthLoginRequest) -> dict[str, Any]:
+    store = get_store()
+    row = store.get_user_by_username(req.username)
+    if row is None or not verify_password(req.password, row["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    token = create_access_token(user_id=row["user_id"], username=row["username"])
+    user_public = {k: v for k, v in row.items() if k != "password_hash"}
+    return {"user": user_public, "access_token": token, "token_type": "bearer"}
+
+
+@router.get("/auth/me")
+async def get_me(user_id: str = Depends(get_optional_user_id)) -> dict[str, Any]:
+    store = get_store()
+    user = store.get_user(user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {"user": user}
+
+
+@router.patch("/privacy/consent")
+async def update_training_consent(
+    req: ConsentRequest,
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, Any]:
+    store = get_store()
+    updated = store.set_user_training_consent(user_id, req.training_consent)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {"user": updated}
+
+
+@router.get("/privacy/export")
+async def export_privacy_bundle(user_id: str = Depends(get_optional_user_id)) -> dict[str, Any]:
+    store = get_store()
+    episodic = get_episodic_store()
+    bundle = store.export_user_privacy_bundle(user_id)
+    bundle["episodic_memories"] = episodic.list_memories(limit=500, user_id=user_id)
+    return bundle
+
+
+@router.delete("/privacy/user-data")
+async def delete_all_user_data(
+    delete_account: bool = Query(default=False),
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, Any]:
+    store = get_store()
+    episodic = get_episodic_store()
+    deleted_mem = episodic.delete_user_memories(user_id)
+    sess_res = store.delete_user_sessions_and_account(user_id, delete_account=delete_account)
+    return {"user_id": user_id, "deleted_memories": deleted_mem, **sess_res}
 
 
 @router.get("/metrics")
@@ -191,11 +282,12 @@ async def run_ablation_benchmark(req: BenchmarkRequest | None = None) -> dict[st
 
 
 @router.get("/analytics")
-async def analytics() -> dict[str, Any]:
+async def analytics(user_id: str = Depends(get_optional_user_id)) -> dict[str, Any]:
     store = get_store()
     episodic = get_episodic_store()
-    stats = store.get_analytics()
-    stats["total_episodic_memories"] = len(episodic.list_memories(limit=500))
+    scope_uid = None if user_id == "default" else user_id
+    stats = store.get_analytics(user_id=scope_uid)
+    stats["total_episodic_memories"] = len(episodic.list_memories(limit=500, user_id=user_id))
     return stats
 
 
@@ -203,9 +295,17 @@ async def analytics() -> dict[str, Any]:
 async def export_all_training_data(
     format: Literal["sft", "dpo"] = Query(default="sft"),
     only_golden: bool = Query(default=False),
+    respect_consent: bool = Query(default=False),
+    user_id: str = Depends(get_optional_user_id),
 ) -> Response:
     store = get_store()
-    jsonl = store.export_all_jsonl(fmt=format, only_golden=only_golden)
+    scope_uid = None if user_id == "default" else user_id
+    jsonl = store.export_all_jsonl(
+        fmt=format,
+        only_golden=only_golden,
+        user_id=scope_uid,
+        respect_consent=respect_consent,
+    )
     return Response(
         content=jsonl,
         media_type="application/x-ndjson",
@@ -313,49 +413,67 @@ async def list_presets() -> dict[str, Any]:
 
 
 @router.get("/sessions")
-async def list_sessions(q: str | None = Query(default=None)) -> dict[str, Any]:
+async def list_sessions(
+    q: str | None = Query(default=None),
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, Any]:
     store = get_store()
-    return {"sessions": store.list_sessions(query=q)}
+    return {"sessions": store.list_sessions(query=q, user_id=user_id)}
 
 
 @router.post("/sessions")
-async def create_session(body: CreateSessionRequest | None = None) -> dict[str, Any]:
+async def create_session(
+    body: CreateSessionRequest | None = None,
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, Any]:
     store = get_store()
     title = body.title if body else "New Chat"
-    return store.create_session(title=title)
+    return store.create_session(title=title, user_id=user_id)
 
 
 @router.get("/sessions/{session_id}")
-async def get_session(session_id: str) -> dict[str, Any]:
+async def get_session(
+    session_id: str,
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, Any]:
     store = get_store()
-    session = store.get_session(session_id)
+    session = store.get_session(session_id, user_id=user_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
     return session
 
 
 @router.get("/sessions/{session_id}/trajectory")
-async def get_trajectory(session_id: str) -> dict[str, Any]:
+async def get_trajectory(
+    session_id: str,
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, Any]:
     store = get_store()
-    session = store.get_session(session_id)
+    session = store.get_session(session_id, user_id=user_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
     return {"session_id": session_id, "points": store.get_trajectory(session_id)}
 
 
 @router.delete("/sessions/{session_id}")
-async def delete_session(session_id: str) -> dict[str, bool]:
+async def delete_session(
+    session_id: str,
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, bool]:
     store = get_store()
-    deleted = store.delete_session(session_id)
+    deleted = store.delete_session(session_id, user_id=user_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Session not found")
     return {"deleted": True}
 
 
 @router.post("/sessions/{session_id}/reset_relationship")
-async def reset_relationship(session_id: str) -> dict[str, Any]:
+async def reset_relationship(
+    session_id: str,
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, Any]:
     store = get_store()
-    session = store.reset_relationship(session_id)
+    session = store.reset_relationship(session_id, user_id=user_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
     return session
@@ -365,9 +483,10 @@ async def reset_relationship(session_id: str) -> dict[str, Any]:
 async def export_training_data(
     session_id: str,
     format: Literal["sft", "dpo"] = Query(default="sft"),
+    user_id: str = Depends(get_optional_user_id),
 ) -> Response:
     store = get_store()
-    session = store.get_session(session_id)
+    session = store.get_session(session_id, user_id=user_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
     jsonl = (
@@ -394,34 +513,52 @@ async def set_feedback(message_id: int, body: FeedbackRequest) -> dict[str, Any]
 
 
 @router.get("/memories")
-async def list_memories() -> dict[str, Any]:
+async def list_memories(user_id: str = Depends(get_optional_user_id)) -> dict[str, Any]:
     episodic = get_episodic_store()
-    return {"memories": episodic.list_memories()}
+    return {"memories": episodic.list_memories(user_id=user_id)}
 
 
 @router.patch("/memories/{memory_id}")
-async def update_memory(memory_id: int, body: MemoryUpdateRequest) -> dict[str, Any]:
+async def update_memory(
+    memory_id: int,
+    body: MemoryUpdateRequest,
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, Any]:
     episodic = get_episodic_store()
-    updated = episodic.update_memory(memory_id, summary=body.summary, category=body.category)
+    updated = episodic.update_memory(
+        memory_id, summary=body.summary, category=body.category, user_id=user_id
+    )
     if not updated:
         raise HTTPException(status_code=404, detail="Memory not found")
     return {"updated": True, "memory_id": memory_id, "summary": body.summary}
 
 
 @router.delete("/memories/{memory_id}")
-async def delete_memory(memory_id: int) -> dict[str, bool]:
+async def delete_memory(
+    memory_id: int,
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, bool]:
     episodic = get_episodic_store()
-    deleted = episodic.delete_memory(memory_id)
+    deleted = episodic.delete_memory(memory_id, user_id=user_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Memory not found")
     return {"deleted": True}
 
 
 @router.post("/chat")
-async def chat(req: ChatRequest) -> dict[str, Any]:
+async def chat(
+    req: ChatRequest,
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, Any]:
     pipeline = get_pipeline()
     if req.idempotency_key:
-        cached = pipeline.store.get_idempotent_response(req.idempotency_key)
+        scoped_idem = f"{user_id}:{req.idempotency_key}"
+        cached_kv = pipeline.cache.get_json(f"idem:{scoped_idem}")
+        if cached_kv is not None:
+            return cached_kv
+        cached = pipeline.store.get_idempotent_response(scoped_idem)
+        if cached is None and user_id == "default":
+            cached = pipeline.store.get_idempotent_response(req.idempotency_key)
         if cached is not None:
             return cached
 
@@ -439,6 +576,7 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
             emoji_intensity=req.emoji_intensity,
             double_text=req.double_text,
             studio_override=req.studio_override,
+            user_id=user_id,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"LLM pipeline error: {exc}") from exc
@@ -462,9 +600,12 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
         "system_prompt": result.system_prompt,
         "provider": result.provider,
         "model": result.model,
+        "trace": result.trace,
     }
     if req.idempotency_key:
-        pipeline.store.save_idempotent_response(req.idempotency_key, payload)
+        scoped_idem = f"{user_id}:{req.idempotency_key}"
+        pipeline.cache.set_json(f"idem:{scoped_idem}", payload, ttl_seconds=600)
+        pipeline.store.save_idempotent_response(scoped_idem, payload)
     return payload
 
 
@@ -547,7 +688,10 @@ async def get_ab_stats() -> dict[str, Any]:
 
 
 @router.post("/chat/stream")
-async def chat_stream(req: ChatRequest) -> StreamingResponse:
+async def chat_stream(
+    req: ChatRequest,
+    user_id: str = Depends(get_optional_user_id),
+) -> StreamingResponse:
     pipeline = get_pipeline()
 
     async def event_generator():
@@ -565,6 +709,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                 emoji_intensity=req.emoji_intensity,
                 double_text=req.double_text,
                 studio_override=req.studio_override,
+                user_id=user_id,
             ):
                 yield sse_chunk
         except Exception as exc:

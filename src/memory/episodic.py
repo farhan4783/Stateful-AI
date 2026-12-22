@@ -77,30 +77,60 @@ class EpisodicMemoryStore:
                 """
                 CREATE TABLE IF NOT EXISTS episodic_memories (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL DEFAULT 'default',
                     session_id TEXT,
                     fact_key TEXT,
                     memory_type TEXT NOT NULL DEFAULT 'episodic',
                     category TEXT NOT NULL,
-                    summary TEXT NOT NULL UNIQUE,
+                    summary TEXT NOT NULL,
                     confidence REAL NOT NULL DEFAULT 0.85,
                     emotional_weight REAL NOT NULL,
                     embedding BLOB,
                     expires_at TEXT,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    UNIQUE(user_id, summary)
                 );
                 """
             )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(episodic_memories)").fetchall()}
-            if "fact_key" not in cols:
-                conn.execute("ALTER TABLE episodic_memories ADD COLUMN fact_key TEXT")
-            if "memory_type" not in cols:
-                conn.execute("ALTER TABLE episodic_memories ADD COLUMN memory_type TEXT NOT NULL DEFAULT 'episodic'")
-            if "confidence" not in cols:
-                conn.execute("ALTER TABLE episodic_memories ADD COLUMN confidence REAL NOT NULL DEFAULT 0.85")
-            if "embedding" not in cols:
-                conn.execute("ALTER TABLE episodic_memories ADD COLUMN embedding BLOB")
-            if "expires_at" not in cols:
-                conn.execute("ALTER TABLE episodic_memories ADD COLUMN expires_at TEXT")
+            if "user_id" not in cols:
+                # Rebuild legacy table to scope uniqueness to (user_id, summary) instead of global summary
+                conn.executescript(
+                    """
+                    CREATE TABLE episodic_memories_v3 (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id TEXT NOT NULL DEFAULT 'default',
+                        session_id TEXT,
+                        fact_key TEXT,
+                        memory_type TEXT NOT NULL DEFAULT 'episodic',
+                        category TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        confidence REAL NOT NULL DEFAULT 0.85,
+                        emotional_weight REAL NOT NULL,
+                        embedding BLOB,
+                        expires_at TEXT,
+                        created_at TEXT NOT NULL,
+                        UNIQUE(user_id, summary)
+                    );
+                    INSERT INTO episodic_memories_v3
+                    (id, user_id, session_id, fact_key, memory_type, category, summary, confidence, emotional_weight, embedding, expires_at, created_at)
+                    SELECT id, 'default', session_id, fact_key, memory_type, category, summary, confidence, emotional_weight, embedding, expires_at, created_at
+                    FROM episodic_memories;
+                    DROP TABLE episodic_memories;
+                    ALTER TABLE episodic_memories_v3 RENAME TO episodic_memories;
+                    """
+                )
+            else:
+                if "fact_key" not in cols:
+                    conn.execute("ALTER TABLE episodic_memories ADD COLUMN fact_key TEXT")
+                if "memory_type" not in cols:
+                    conn.execute("ALTER TABLE episodic_memories ADD COLUMN memory_type TEXT NOT NULL DEFAULT 'episodic'")
+                if "confidence" not in cols:
+                    conn.execute("ALTER TABLE episodic_memories ADD COLUMN confidence REAL NOT NULL DEFAULT 0.85")
+                if "embedding" not in cols:
+                    conn.execute("ALTER TABLE episodic_memories ADD COLUMN embedding BLOB")
+                if "expires_at" not in cols:
+                    conn.execute("ALTER TABLE episodic_memories ADD COLUMN expires_at TEXT")
 
     @staticmethod
     def _extract_normalized_facts(
@@ -205,8 +235,9 @@ class EpisodicMemoryStore:
         session_id: str,
         intent: str = "casual",
         memory_enabled: bool = True,
+        user_id: str = "default",
     ) -> list[dict[str, Any]]:
-        """Extract normalized memories, supersede conflicting fact_keys, and consolidate duplicates."""
+        """Extract normalized memories scoped strictly to user_id, supersede fact_keys, and deduplicate."""
         if not memory_enabled or intent == "crisis" or contains_sensitive_secret(user_message):
             return []
 
@@ -218,17 +249,17 @@ class EpisodicMemoryStore:
         now = _utc_now()
         now_iso = now.isoformat()
         stored: list[dict[str, Any]] = []
-        existing_rows = self.list_memories(limit=120)
+        existing_rows = self.list_memories(limit=120, user_id=user_id)
 
         with self._connect() as conn:
             for fact_key, category, mem_type, summary, conf, weight, ttl_days in found:
                 expires_iso = (now + timedelta(days=ttl_days)).isoformat() if ttl_days else None
 
-                # Supersede an existing fact with the same unique fact_key (e.g., tech stack switch or name update)
+                # Supersede an existing fact with the same unique fact_key within this user's namespace
                 if fact_key:
                     existing_key = conn.execute(
-                        "SELECT id, summary FROM episodic_memories WHERE fact_key = ?",
-                        (fact_key,),
+                        "SELECT id, summary FROM episodic_memories WHERE user_id = ? AND fact_key = ?",
+                        (user_id, fact_key),
                     ).fetchone()
                     if existing_key:
                         if existing_key["summary"] == summary:
@@ -238,13 +269,14 @@ class EpisodicMemoryStore:
                             """
                             UPDATE episodic_memories
                             SET summary = ?, confidence = ?, emotional_weight = ?, embedding = ?, session_id = ?, created_at = ?
-                            WHERE id = ?
+                            WHERE id = ? AND user_id = ?
                             """,
-                            (summary, conf, weight, emb_blob, session_id, now_iso, existing_key["id"]),
+                            (summary, conf, weight, emb_blob, session_id, now_iso, existing_key["id"], user_id),
                         )
                         stored.append(
                             {
                                 "id": existing_key["id"],
+                                "user_id": user_id,
                                 "session_id": session_id,
                                 "fact_key": fact_key,
                                 "memory_type": mem_type,
@@ -268,14 +300,15 @@ class EpisodicMemoryStore:
                 cur = conn.execute(
                     """
                     INSERT OR IGNORE INTO episodic_memories
-                    (session_id, fact_key, memory_type, category, summary, confidence, emotional_weight, embedding, expires_at, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (user_id, session_id, fact_key, memory_type, category, summary, confidence, emotional_weight, embedding, expires_at, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (session_id, fact_key, mem_type, category, summary, conf, weight, emb_blob, expires_iso, now_iso),
+                    (user_id, session_id, fact_key, mem_type, category, summary, conf, weight, emb_blob, expires_iso, now_iso),
                 )
                 if cur.rowcount > 0:
                     rec = {
                         "id": cur.lastrowid,
+                        "user_id": user_id,
                         "session_id": session_id,
                         "fact_key": fact_key,
                         "memory_type": mem_type,
@@ -290,8 +323,10 @@ class EpisodicMemoryStore:
                     existing_rows.insert(0, rec)
         return stored
 
-    def recall(self, query: str, limit: int = 4, memory_enabled: bool = True) -> list[str]:
-        """Hybrid retrieval: dense vector cosine + character-ngram cosine + keyword overlap + confidence + recency."""
+    def recall(
+        self, query: str, limit: int = 4, memory_enabled: bool = True, user_id: str = "default"
+    ) -> list[str]:
+        """Hybrid retrieval scoped strictly to user_id: dense cosine + n-grams + keywords + recency."""
         if not memory_enabled:
             return []
 
@@ -299,12 +334,12 @@ class EpisodicMemoryStore:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, session_id, fact_key, memory_type, category, summary, confidence, emotional_weight, embedding, expires_at, created_at
+                SELECT id, user_id, session_id, fact_key, memory_type, category, summary, confidence, emotional_weight, embedding, expires_at, created_at
                 FROM episodic_memories
-                WHERE expires_at IS NULL OR expires_at > ?
+                WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?)
                 ORDER BY id DESC LIMIT 150
                 """,
-                (now_iso,),
+                (user_id, now_iso),
             ).fetchall()
 
         if not rows:
@@ -344,42 +379,68 @@ class EpisodicMemoryStore:
         scored.sort(key=lambda item: item[0], reverse=True)
         return [summary for _, summary in scored[:limit]]
 
-    def list_memories(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_memories(self, limit: int = 50, user_id: str | None = "default") -> list[dict[str, Any]]:
         now_iso = _utc_now().isoformat()
         with self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, session_id, fact_key, memory_type, category, summary, confidence, emotional_weight, expires_at, created_at
-                FROM episodic_memories
-                WHERE expires_at IS NULL OR expires_at > ?
-                ORDER BY id DESC LIMIT ?
-                """,
-                (now_iso, limit),
-            ).fetchall()
+            if user_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT id, user_id, session_id, fact_key, memory_type, category, summary, confidence, emotional_weight, expires_at, created_at
+                    FROM episodic_memories
+                    WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?)
+                    ORDER BY id DESC LIMIT ?
+                    """,
+                    (user_id, now_iso, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, user_id, session_id, fact_key, memory_type, category, summary, confidence, emotional_weight, expires_at, created_at
+                    FROM episodic_memories
+                    WHERE expires_at IS NULL OR expires_at > ?
+                    ORDER BY id DESC LIMIT ?
+                    """,
+                    (now_iso, limit),
+                ).fetchall()
         return [dict(r) for r in rows]
 
-    def update_memory(self, memory_id: int, summary: str, category: str | None = None) -> bool:
+    def update_memory(
+        self, memory_id: int, summary: str, category: str | None = None, user_id: str | None = None
+    ) -> bool:
         cleaned = redact_pii(summary.strip())
         if not cleaned:
             return False
         emb_blob = pack_embedding(compute_dense_embedding(cleaned))
         with self._connect() as conn:
+            owner_clause = " AND user_id = ?" if user_id is not None else ""
             if category:
+                params: tuple[Any, ...] = (cleaned, category, emb_blob, memory_id) + ((user_id,) if user_id is not None else ())
                 cur = conn.execute(
-                    "UPDATE episodic_memories SET summary = ?, category = ?, embedding = ? WHERE id = ?",
-                    (cleaned, category, emb_blob, memory_id),
+                    f"UPDATE episodic_memories SET summary = ?, category = ?, embedding = ? WHERE id = ?{owner_clause}",
+                    params,
                 )
             else:
+                params = (cleaned, emb_blob, memory_id) + ((user_id,) if user_id is not None else ())
                 cur = conn.execute(
-                    "UPDATE episodic_memories SET summary = ?, embedding = ? WHERE id = ?",
-                    (cleaned, emb_blob, memory_id),
+                    f"UPDATE episodic_memories SET summary = ?, embedding = ? WHERE id = ?{owner_clause}",
+                    params,
                 )
             return cur.rowcount > 0
 
-    def delete_memory(self, memory_id: int) -> bool:
+    def delete_memory(self, memory_id: int, user_id: str | None = None) -> bool:
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM episodic_memories WHERE id = ?", (memory_id,))
+            if user_id is not None:
+                cur = conn.execute(
+                    "DELETE FROM episodic_memories WHERE id = ? AND user_id = ?", (memory_id, user_id)
+                )
+            else:
+                cur = conn.execute("DELETE FROM episodic_memories WHERE id = ?", (memory_id,))
             return cur.rowcount > 0
+
+    def delete_user_memories(self, user_id: str) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM episodic_memories WHERE user_id = ?", (user_id,))
+            return int(cur.rowcount)
 
     def purge_expired(self) -> int:
         now_iso = _utc_now().isoformat()
