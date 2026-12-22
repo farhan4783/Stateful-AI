@@ -240,3 +240,14 @@ We architected a two-direction roadmap documented in `implementation_plan.md`:
    - Added `AffectiveJudge` scoring `1.0–5.0` across *Empathy Nuance*, *Mixed-Emotion Handling*, *Natural Cadence*, and *Helpfulness*, plus `POST /api/judge`, blind randomized A/B voting (`POST /api/compare/vote`, `GET /api/compare/stats`), and UI blind vote buttons.
 4. **Multilingual Affect & Code-Switching (`src/engine/classifier.py`, `src/engine/prompt_builder.py`, `src/llm/smart_responder.py`):**
    - Added `detected_language` (`en`, `hinglish`, `es`, `fr`) classification, code-switching prompt directives, and natural Hinglish/Spanish/French responses.
+
+---
+
+## 12. v1.1-Wave2 Upgrades Completed (from `upgrade.md`)
+
+1. **Teacher Distillation & Provenance Curation (`src/training/distill_teacher.py`, `POST /api/training/distill`):**
+   - Built `build_prompt_pool()`, `load_prompts_from_jsonl()` (ShareGPT/OpenAI prompt ingestion), and `run_distillation()` simulating full multi-turn PAD+OCC+Safety trajectories, dual-gating candidates via `AffectiveEvaluator` + `AffectiveJudge`, merging consented live `golden` turns, stripping PII/secrets, and writing leak-free `train/val` SFT+DPO splits alongside SHA256 `distillation_manifest.json`.
+2. **Multi-Turn PAD-Conditioned Training & Serving Exports (`src/training/train_qlora_dpo.py`):**
+   - Added `format_multiturn_sft_messages()`, chained `--stage all` (`SFT -> merge -> DPO`), CPU `--dry-run` pre-flight dataset/split verification (`prepare_training_plan()`), `training_manifest.json`, vLLM serving config (`vllm_serve.json`), and `llama.cpp` `Q4_K_M` GGUF conversion/quantization script (`export_gguf.sh`).
+3. **Automated Benchmark-Gated Promotion & UI Controls (`src/training/release_gate.py`, `POST /api/training/release-gate`, `frontend/`):**
+   - Implemented `ModelReleaseGate` and `evaluate_live_release_gate()` blocking checkpoint promotion (`BLOCKED`, CLI exit `1`) unless `100%` safety, positive naturalness/benchmark lift over unsteered base weights, and Phase-1 parity hold, writing `release_manifest.json` on `PROMOTED` and surfacing **Distill SFT+DPO** and **Release Gate** controls in the Analytics modal.

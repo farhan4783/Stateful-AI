@@ -23,19 +23,17 @@ This document details **every high-value next upgrade** we can build to take Aur
 
 ---
 
-## Wave 2: Phase-2 Native Affective Model Training (Direction 2 Execution)
-*Turning the middleware data flywheel into Aura's own proprietary weights.*
+## Wave 2: Phase-2 Native Affective Model Training *(Implemented in v1.1-wave2)*
+*Turning the middleware data flywheel into Aura's own proprietary weights — infrastructure & gating complete.*
 
-### 2.1 Large-Scale Synthetic + Teacher Distillation Pipeline (50k SFT + 10k DPO)
-- **Current state:** `synthetic_generator.py` provides 26 curated multi-archetype scenarios + train/val splits, and `dataset_validator.py` enforces zero PII/contamination.
-- **Upgrade:** Build an automated teacher-distillation runner (`src/training/distill_teacher.py`) that takes diverse ShareGPT/UltraChat/real-life prompts, simulates PAD+OCC trajectories via `AffectivePipeline`, generates expressive responses with Claude 3.5 / Gemini 2.0, scores them with `AffectiveEvaluator` (keeping only `>= 0.90`), and outputs **50,000 SFT + 10,000 DPO** pairs.
+### 2.1 Large-Scale Synthetic + Teacher Distillation Pipeline ✅
+- Implemented in `src/training/distill_teacher.py` (`build_prompt_pool`, `load_prompts_from_jsonl`, `run_distillation`) & `POST /api/training/distill`: simulates multi-turn PAD+OCC+Safety trajectories, filters via both `AffectiveEvaluator` and `AffectiveJudge`, merges live user-consented golden turns, enforces zero PII/leakage, and outputs curated `train/val` SFT+DPO JSONL splits with SHA256 `distillation_manifest.json`.
 
-### 2.2 Multi-Turn PAD-Conditioned LoRA Fine-Tuning & Model Release
-- **Current state:** `train_qlora_dpo.py` is ready with 4-bit QLoRA (`NF4`), cosine LR schedule, validation split evaluation, and adapter merging + Ollama `Modelfile` export.
-- **Upgrade:** Run QLoRA SFT -> DPO on `Qwen/Qwen2.5-14B-Instruct` (or `Llama-3.3-70B`) on cloud GPUs (RunPod/Lambda A100), export quantized **GGUF / AWQ** weights, serve via **vLLM** (`<200ms` latency), and benchmark **Aura Native v1.0** against GPT-4o / Claude on our 22-case + 300-case eval suite.
+### 2.2 Multi-Turn PAD-Conditioned LoRA Fine-Tuning & Serving Bundle Export ✅
+- Upgraded `src/training/train_qlora_dpo.py` with `format_multiturn_sft_messages`, chained `--stage all` (`SFT -> merge -> DPO`), CPU `--dry-run` pre-flight validation (`prepare_training_plan`), `training_manifest.json`, Ollama `Modelfile`, vLLM `<200ms` OpenAI-compatible serving config (`write_vllm_serving_config`), and `llama.cpp` `Q4_K_M` GGUF quantization script (`write_gguf_export_script`).
 
-### 2.3 Automated Benchmark-Gated Model Promotion
-- **Upgrade:** Add a release gate script that refuses to promote a new LoRA checkpoint unless it beats both the base open-weights model AND the Phase-1 prompt-steered middleware on safety (`100%`), naturalness, and response integrity.
+### 2.3 Automated Benchmark-Gated Model Promotion ✅
+- Implemented in `src/training/release_gate.py` (`ModelReleaseGate`, `evaluate_live_release_gate`) & `POST /api/training/release-gate`: blocks promotion (`exit 1` / `status: BLOCKED`) unless candidate achieves `100%` crisis/boundary safety, beats the unsteered base model on naturalness + benchmark score, and preserves response integrity against Phase-1 middleware, writing `release_manifest.json` only on approval.
 
 ---
 

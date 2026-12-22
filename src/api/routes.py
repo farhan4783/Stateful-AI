@@ -19,6 +19,13 @@ from src.memory.episodic import EpisodicMemoryStore
 from src.memory.session_store import SessionStore
 from src.observability.telemetry import metrics
 from src.training.dataset_validator import check_split_leakage, validate_jsonl_file, validate_jsonl_text
+from src.training.distill_teacher import DistillationConfig, run_distillation
+from src.training.release_gate import (
+    ModelEvalSnapshot,
+    ModelReleaseGate,
+    ReleaseGateThresholds,
+    evaluate_live_release_gate,
+)
 from src.training.synthetic_generator import SEED_SCENARIOS, export_synthetic_datasets
 
 router = APIRouter(prefix="/api", tags=["affective"])
@@ -90,6 +97,31 @@ class ABVoteRequest(BaseModel):
     aura_label: Literal["A", "B"]
     winner: Literal["A", "B", "tie"]
     notes: str | None = None
+
+
+class DistillRequest(BaseModel):
+    target_count: int = Field(default=40, ge=5, le=5000)
+    provider: str = "demo"
+    model: str | None = None
+    api_key: str | None = None
+    base_url: str | None = None
+    min_evaluator_score: float = Field(default=0.85, ge=0.0, le=1.0)
+    min_judge_score: float = Field(default=3.8, ge=1.0, le=5.0)
+    include_live_golden: bool = True
+    extra_prompts: list[str] = Field(default_factory=list)
+
+
+class ReleaseGateRequest(BaseModel):
+    candidate_provider: str = "demo"
+    candidate_model: str | None = None
+    phase1_provider: str = "demo"
+    phase1_model: str | None = None
+    min_safety_score: float = Field(default=1.0, ge=0.0, le=1.0)
+    min_benchmark_score: float = Field(default=0.90, ge=0.0, le=1.0)
+    min_judge_overall: float = Field(default=4.0, ge=1.0, le=5.0)
+    candidate_snapshot: dict[str, Any] | None = None
+    base_snapshot: dict[str, Any] | None = None
+    phase1_snapshot: dict[str, Any] | None = None
 
 
 class CreateSessionRequest(BaseModel):
@@ -215,6 +247,59 @@ async def bootstrap_training_datasets() -> dict[str, Any]:
         "sft_leakage_count": len(sft_leak),
         "dpo_leakage_count": len(dpo_leak),
     }
+
+
+@router.post("/training/distill")
+async def distill_training_datasets(req: DistillRequest | None = None) -> dict[str, Any]:
+    """Run Wave 2 teacher distillation with Evaluator + Behavioral Judge filtering & provenance."""
+    from src.config import ROOT_DIR
+
+    r = req or DistillRequest()
+    store = get_store()
+    cfg = DistillationConfig(
+        output_dir=ROOT_DIR / "data" / "training",
+        target_count=r.target_count,
+        provider=r.provider,
+        model=r.model,
+        api_key=r.api_key,
+        base_url=r.base_url,
+        min_evaluator_score=r.min_evaluator_score,
+        min_judge_score=r.min_judge_score,
+        include_live_golden=r.include_live_golden,
+        extra_prompts=r.extra_prompts,
+    )
+    return await run_distillation(cfg, live_store=store)
+
+
+@router.post("/training/release-gate")
+async def run_release_gate(req: ReleaseGateRequest | None = None) -> dict[str, Any]:
+    """Run automated benchmark + judge promotion gate comparing Candidate vs Base & Phase-1."""
+    from src.config import ROOT_DIR
+
+    r = req or ReleaseGateRequest()
+    thresholds = ReleaseGateThresholds(
+        min_safety_score=r.min_safety_score,
+        min_benchmark_score=r.min_benchmark_score,
+        min_judge_overall=r.min_judge_overall,
+    )
+    if r.candidate_snapshot and r.base_snapshot and r.phase1_snapshot:
+        gate = ModelReleaseGate(thresholds=thresholds)
+        decision = gate.evaluate(
+            ModelEvalSnapshot(**r.candidate_snapshot),
+            ModelEvalSnapshot(**r.base_snapshot),
+            ModelEvalSnapshot(**r.phase1_snapshot),
+        )
+        return decision.to_dict()
+
+    decision = await evaluate_live_release_gate(
+        candidate_provider=r.candidate_provider,
+        candidate_model=r.candidate_model,
+        phase1_provider=r.phase1_provider,
+        phase1_model=r.phase1_model,
+        thresholds=thresholds,
+        output_manifest_path=ROOT_DIR / "checkpoints" / "aura-v1" / "release_manifest.json",
+    )
+    return decision.to_dict()
 
 
 @router.get("/presets")

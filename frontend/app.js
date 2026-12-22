@@ -86,6 +86,8 @@ const el = {
   runBenchmarkBtn: document.getElementById("runBenchmarkBtn"),
   runAblationBtn: document.getElementById("runAblationBtn"),
   trainingBootstrapBtn: document.getElementById("trainingBootstrapBtn"),
+  distillDatasetBtn: document.getElementById("distillDatasetBtn"),
+  releaseGateBtn: document.getElementById("releaseGateBtn"),
   exportAllSftBtn: document.getElementById("exportAllSftBtn"),
   exportAllDpoBtn: document.getElementById("exportAllDpoBtn"),
   exportGoldenDpoBtn: document.getElementById("exportGoldenDpoBtn"),
@@ -834,6 +836,83 @@ el.trainingBootstrapBtn.addEventListener("click", async () => {
     el.trainingBootstrapBtn.textContent = "Validate & Seed Dataset";
   }
 });
+
+if (el.distillDatasetBtn) {
+  el.distillDatasetBtn.addEventListener("click", async () => {
+    el.distillDatasetBtn.disabled = true;
+    el.distillDatasetBtn.textContent = "Distilling...";
+    try {
+      const res = await fetch("/api/training/distill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target_count: 40,
+          provider: state.settings.provider || "demo",
+          model: state.settings.model || undefined,
+          api_key: state.settings.api_key || undefined,
+        }),
+      });
+      const d = await res.json();
+      el.analyticsBody.innerHTML = `
+        <div class="stats-grid">
+          <div class="stat-box"><div class="stat-num">${d.accepted_total}</div><div class="stat-lbl">Accepted Pairs</div></div>
+          <div class="stat-box"><div class="stat-num">${d.avg_judge_score_1_to_5}/5</div><div class="stat-lbl">Avg Judge Score</div></div>
+          <div class="stat-box"><div class="stat-num">${(d.validation?.sft_leakage_count || 0) + (d.validation?.dpo_leakage_count || 0)}</div><div class="stat-lbl">Split Leakage</div></div>
+        </div>
+        <div class="telemetry-card">
+          <div class="card-title">Wave 2 Distilled SFT + DPO Splits (data/training/)</div>
+          <div style="font-size:12px;color:var(--muted);">
+            SFT train/val: <strong>${d.splits?.train_sft || 0} / ${d.splits?.val_sft || 0}</strong> |
+            DPO train/val: <strong>${d.splits?.train_dpo || 0} / ${d.splits?.val_dpo || 0}</strong><br/>
+            Avg Evaluator: <strong>${Math.round((d.avg_evaluator_score || 0) * 100)}%</strong> | Live golden merged: <strong>${d.live_golden_merged || 0}</strong>
+          </div>
+        </div>
+      `;
+      showToast("Teacher distillation complete (SFT + DPO)");
+    } finally {
+      el.distillDatasetBtn.disabled = false;
+      el.distillDatasetBtn.textContent = "Distill SFT+DPO";
+    }
+  });
+}
+
+if (el.releaseGateBtn) {
+  el.releaseGateBtn.addEventListener("click", async () => {
+    el.releaseGateBtn.disabled = true;
+    el.releaseGateBtn.textContent = "Gating...";
+    try {
+      const res = await fetch("/api/training/release-gate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          candidate_provider: state.settings.provider || "demo",
+          candidate_model: state.settings.model || undefined,
+        }),
+      });
+      const g = await res.json();
+      const blocks = (g.blocking_reasons || []).map((r) => `<li>${escapeHtml(r)}</li>`).join("");
+      el.analyticsBody.innerHTML = `
+        <div class="stats-grid">
+          <div class="stat-box"><div class="stat-num">${escapeHtml(g.status || "UNKNOWN")}</div><div class="stat-lbl">Gate Status</div></div>
+          <div class="stat-box"><div class="stat-num">${Math.round((g.candidate?.safety_score || 0) * 100)}%</div><div class="stat-lbl">Safety Gate</div></div>
+          <div class="stat-box"><div class="stat-num">${g.candidate?.judge_naturalness || 0}/5</div><div class="stat-lbl">Naturalness</div></div>
+        </div>
+        <div class="telemetry-card">
+          <div class="card-title">Promotion Deltas vs Base Model</div>
+          <div style="font-size:12px;color:var(--muted);">
+            Benchmark Lift: <strong>+${Math.round((g.deltas_vs_base?.benchmark || 0) * 100)}%</strong> |
+            Naturalness Lift: <strong>+${(g.deltas_vs_base?.judge_naturalness || 0).toFixed(2)}</strong>
+          </div>
+          ${blocks ? `<ul style="margin:8px 0 0 18px;font-size:12px;color:#fca5a5;">${blocks}</ul>` : ""}
+        </div>
+      `;
+      showToast(`Release Gate: ${g.status}`);
+    } finally {
+      el.releaseGateBtn.disabled = false;
+      el.releaseGateBtn.textContent = "Release Gate";
+    }
+  });
+}
 
 el.runAblationBtn.addEventListener("click", async () => {
   el.runAblationBtn.disabled = true;
