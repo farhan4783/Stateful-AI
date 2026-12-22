@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from src.config import get_emotion_profiles, get_emoji_rules
 from src.engine.benchmark import AuraBenchmarkRunner
+from src.engine.judge import AffectiveJudge
 from src.engine.pipeline import AffectivePipeline
 from src.engine.sanitizer import OutputSanitizer
 from src.engine.state_machine import AffectiveState
@@ -77,6 +78,18 @@ class EvaluateRequest(BaseModel):
     user_message: str = Field(..., min_length=1)
     response_text: str = Field(..., min_length=1)
     emoji_intensity: Literal["low", "normal", "expressive"] = "normal"
+    provider: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+
+
+class ABVoteRequest(BaseModel):
+    prompt: str = Field(..., min_length=1)
+    reply_a: str = Field(..., min_length=1)
+    reply_b: str = Field(..., min_length=1)
+    aura_label: Literal["A", "B"]
+    winner: Literal["A", "B", "tie"]
+    notes: str | None = None
 
 
 class CreateSessionRequest(BaseModel):
@@ -408,6 +421,44 @@ async def evaluate_response(req: EvaluateRequest) -> dict[str, Any]:
         "state": state.to_dict(),
         "evaluation": report.to_dict(),
     }
+
+
+@router.post("/judge")
+async def judge_response(req: EvaluateRequest) -> dict[str, Any]:
+    pipeline = get_pipeline()
+    ua, _, stim = pipeline.classifier.analyze_multidimensional(req.user_message)
+    state = pipeline.state_machine.step(pipeline.state_machine.initial_state(), stim)
+    judge = AffectiveJudge(llm=pipeline.llm)
+    scorecard = await judge.score_response(
+        user_message=req.user_message,
+        response_text=req.response_text,
+        user_affect=ua,
+        state=state,
+        stimulus=stim,
+        provider=req.provider,
+        model=req.model,
+        api_key=req.api_key,
+    )
+    return {"user_affect": ua.to_dict(), "judge": scorecard.to_dict()}
+
+
+@router.post("/compare/vote")
+async def submit_ab_vote(req: ABVoteRequest) -> dict[str, Any]:
+    store = get_store()
+    vote_id = store.save_ab_vote(
+        prompt=req.prompt,
+        reply_a=req.reply_a,
+        reply_b=req.reply_b,
+        aura_label=req.aura_label,
+        winner=req.winner,
+        notes=req.notes,
+    )
+    return {"vote_id": vote_id, "summary": store.get_ab_vote_summary()}
+
+
+@router.get("/compare/stats")
+async def get_ab_stats() -> dict[str, Any]:
+    return get_store().get_ab_vote_summary()
 
 
 @router.post("/chat/stream")

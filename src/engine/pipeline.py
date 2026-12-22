@@ -15,6 +15,7 @@ from src.engine.prompt_builder import PromptBuilder
 from src.engine.safety import SafetyDecision, SafetyGate
 from src.engine.sanitizer import OutputSanitizer
 from src.engine.state_machine import AffectiveState, AffectiveStateMachine, PersonaStudioConfig, Stimulus
+from src.engine.streaming_sanitizer import StreamingSanitizerBuffer
 from src.llm.client import LLMConfig, UnifiedLLMClient
 from src.memory.episodic import EpisodicMemoryStore
 from src.memory.session_store import SessionStore
@@ -362,6 +363,13 @@ class AffectivePipeline:
 
         chunks: list[str] = []
         if not (ctx["safety"].crisis_triggered or ctx["next_state"].crisis_active):
+            stream_filter = StreamingSanitizerBuffer(
+                sanitizer=self.sanitizer,
+                state=ctx["next_state"],
+                stimulus=ctx["stimulus"],
+                emoji_intensity=ctx["emoji_intensity"],
+                studio=ctx["next_state"].persona_studio,
+            )
             async for token in self.llm.stream_generate(
                 system_prompt=ctx["system_prompt"],
                 messages=ctx["history"],
@@ -373,7 +381,13 @@ class AffectivePipeline:
                 chunks.append(token)
                 # Hold tokens if boundary check is active so unsafe identity claims never leak mid-stream
                 if not ctx["safety"].boundary_triggered:
-                    yield f"event: token\ndata: {json.dumps({'token': token})}\n\n"
+                    filtered = stream_filter.push(token)
+                    if filtered:
+                        yield f"event: token\ndata: {json.dumps({'token': filtered})}\n\n"
+            if not ctx["safety"].boundary_triggered:
+                tail = stream_filter.flush()
+                if tail:
+                    yield f"event: token\ndata: {json.dumps({'token': tail})}\n\n"
 
         raw_reply = "".join(chunks)
         result = self._finalize_turn(ctx, raw_reply)

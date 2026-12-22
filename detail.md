@@ -1,6 +1,6 @@
 # Project AffectiveAI (Aura) — Detailed Build & Progress Log (`detail.md`)
 
-This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v0.9 (Phase-2 Training Pipeline Refinement, Dataset Validator & Future Roadmap)**.
+This document records everything designed, implemented, upgraded, and verified across **Project AffectiveAI (`Aura`)** from initial architecture planning through **v1.0-wave1 (Wave 1: Dense Vector Memory, Streaming Sanitizer Buffer, Behavioral Judge & Multilingual Affect)**.
 
 ---
 
@@ -227,3 +227,16 @@ We architected a two-direction roadmap documented in `implementation_plan.md`:
    - Upgraded with `SFTConfig`/`DPOConfig`, 4-bit NF4 `BitsAndBytesConfig`, cosine LR schedule, validation split evaluation, adapter merging (`--merge-adapter`), and `write_ollama_modelfile()` generation.
 5. **Training Readiness API, UI Controls & Roadmap (`src/api/routes.py`, `frontend/`, `upgrade.md`):**
    - Added `GET /api/training/readiness`, `POST /api/training/bootstrap`, Analytics modal `Validate & Seed Dataset` action, `"call me <name>"` recognition, updated `README.md`, and created `upgrade.md` covering Waves 1–4.
+
+---
+
+## 11. v1.0-Wave1 Upgrades Completed (from `upgrade.md`)
+
+1. **Local Dense Vector Embeddings in SQLite (`src/memory/embeddings.py`, `src/memory/episodic.py`):**
+   - Added 128-dim semantic concept+subword dense vector embeddings stored as `float32 BLOB` in SQLite (with optional `sentence-transformers` local mode), enabling zero-keyword-overlap paraphrase recall (`pet` $\leftrightarrow$ `dog`, `backend` $\leftrightarrow$ `server`).
+2. **Sliding-Window Streaming Sanitizer Buffer (`src/engine/streaming_sanitizer.py`, `src/engine/pipeline.py`):**
+   - Added real-time lead-in and tail lookahead filtering in `stream_turn()` so robotic prefixes (`"Certainly! As an AI,"`), banned corporate emojis (`✨`, `🌟`), and duplicate emoji clusters are stripped before reaching SSE clients.
+3. **Behavioral Judge & Blind A/B Preference Logging (`src/engine/judge.py`, `src/memory/session_store.py`, `src/api/routes.py`, `frontend/`):**
+   - Added `AffectiveJudge` scoring `1.0–5.0` across *Empathy Nuance*, *Mixed-Emotion Handling*, *Natural Cadence*, and *Helpfulness*, plus `POST /api/judge`, blind randomized A/B voting (`POST /api/compare/vote`, `GET /api/compare/stats`), and UI blind vote buttons.
+4. **Multilingual Affect & Code-Switching (`src/engine/classifier.py`, `src/engine/prompt_builder.py`, `src/llm/smart_responder.py`):**
+   - Added `detected_language` (`en`, `hinglish`, `es`, `fr`) classification, code-switching prompt directives, and natural Hinglish/Spanish/French responses.

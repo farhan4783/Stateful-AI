@@ -71,6 +71,17 @@ class SessionStore:
                     response_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS ab_votes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    prompt TEXT NOT NULL,
+                    reply_a TEXT NOT NULL,
+                    reply_b TEXT NOT NULL,
+                    aura_label TEXT NOT NULL,
+                    winner TEXT NOT NULL,
+                    notes TEXT,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             sess_cols = {r["name"] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
@@ -217,6 +228,47 @@ class SessionStore:
         with self._connect() as conn:
             conn.execute("SELECT 1").fetchone()
         return True
+
+    def save_ab_vote(
+        self,
+        prompt: str,
+        reply_a: str,
+        reply_b: str,
+        aura_label: str,
+        winner: str,
+        notes: str | None = None,
+    ) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO ab_votes (prompt, reply_a, reply_b, aura_label, winner, notes, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (redact_pii(prompt), redact_pii(reply_a), redact_pii(reply_b), aura_label, winner, notes, _utc_now()),
+            )
+            return int(cur.lastrowid)
+
+    def get_ab_vote_summary(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT aura_label, winner FROM ab_votes").fetchall()
+        aura_wins = 0
+        baseline_wins = 0
+        ties = 0
+        for r in rows:
+            if r["winner"] == "tie":
+                ties += 1
+            elif r["winner"] == r["aura_label"]:
+                aura_wins += 1
+            else:
+                baseline_wins += 1
+        total = len(rows)
+        return {
+            "total_votes": total,
+            "aura_wins": aura_wins,
+            "baseline_wins": baseline_wins,
+            "ties": ties,
+            "aura_win_rate": round(aura_wins / total, 3) if total else 0.0,
+        }
 
     def append_message(
         self,

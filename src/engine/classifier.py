@@ -26,6 +26,9 @@ HYPE_TERMS = [
     "excited", "yay", "woohoo", "finally", "crushed it", "nailed it",
     "dream come true", "completed my project", "finished my project", "got the internship",
     "landed", "first place",
+    "maza aa gaya", "bohot badhiya", "kamaal", "jeet gaya",
+    "qué genial", "increíble", "lo logré",
+    "génial", "trop bien", "j'ai réussi",
 ]
 
 VENTING_TERMS = [
@@ -34,6 +37,9 @@ VENTING_TERMS = [
     "lonely", "heartbroken", "failed", "bombed", "blamed me", "unfair", "depressed",
     "hopeless", "struggling", "miserable", "burnt", "nobody cared", "disappointed",
     "crashed", "ruined", "horrible", "awful", "frustrated", "didn't even read",
+    "thak gaya", "bohot tension", "pareshan", "bekar din", "bura lag raha",
+    "qué cansado", "estoy agotado", "día horrible", "triste",
+    "je suis épuisé", "fatigué", "journée horrible",
 ]
 
 CALM_RELIEF_TERMS = [
@@ -57,7 +63,21 @@ PRAISE_TERMS = [
 BANTER_TERMS = [
     "lmao", "lmfao", "lol", "bruh", "bro what", "no way", "deadass", "fr",
     "roast", "jk", "kidding", "wild", "chaotic", "unhinged", "spill the tea",
+    "pagal", "scene kya hai", "jaja", "jajaja", "no manches", "mdr", "ptdr",
 ]
+
+MULTILINGUAL_MARKERS: dict[str, list[str]] = {
+    "hinglish": ["yaar", "bhai", "kya haal", "kaise ho", "theek hai", "maza aa gaya", "thak gaya", "pareshan", "bohot", "scene kya hai", "jeet gaya"],
+    "es": ["qué tal", "hola", "jaja", "jajaja", "no manches", "amigo", "qué genial", "estoy agotado", "lo logré", "triste"],
+    "fr": ["ça va", "salut", "mdr", "ptdr", "mon ami", "génial", "trop bien", "fatigué", "j'ai réussi", "épuisé"],
+}
+
+
+def detect_language(lower_text: str) -> str:
+    for lang, markers in MULTILINGUAL_MARKERS.items():
+        if any(re.search(rf"\b{re.escape(m)}\b", lower_text) for m in markers):
+            return lang
+    return "en"
 
 SERIOUS_TECH_TERMS = [
     "algorithm", "sql", "python", "javascript", "typescript", "docker", "kubernetes",
@@ -107,6 +127,7 @@ class UserAffectAnalysis:
     context: str = "general_chat"
     needs: list[str] = field(default_factory=list)
     confidence: float = 0.70
+    detected_language: str = "en"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -119,6 +140,7 @@ class UserAffectAnalysis:
             "context": self.context,
             "needs": self.needs,
             "confidence": round(self.confidence, 3),
+            "detected_language": self.detected_language,
         }
 
 
@@ -150,6 +172,16 @@ class StimulusClassifier:
         self.rapport_loss = float(physics["rapport_loss_hostile"])
 
     def analyze_multidimensional(
+        self,
+        text: str,
+        previous_state: AffectiveState | None = None,
+        recent_history: list[dict[str, str]] | None = None,
+    ) -> tuple[UserAffectAnalysis, AssistantExpressionTarget, Stimulus]:
+        ua, ae, stim = self._analyze_core(text, previous_state=previous_state, recent_history=recent_history)
+        ua.detected_language = detect_language(text.lower())
+        return ua, ae, stim
+
+    def _analyze_core(
         self,
         text: str,
         previous_state: AffectiveState | None = None,

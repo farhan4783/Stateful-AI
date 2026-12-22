@@ -274,13 +274,18 @@
         </div>
         <div class="compare-grid" id="compareResults">
           <div class="compare-card">
-            <div class="compare-title">Standard Unsteered AI <span class="pill" id="baseScorePill">—</span></div>
-            <div class="compare-body" id="baseReplyBox">Run a prompt to compare responses and evaluator scores.</div>
+            <div class="compare-title"><span id="labelA">Option A</span> <span class="pill" id="baseScorePill">—</span></div>
+            <div class="compare-body" id="baseReplyBox">Run a prompt to compare responses blind.</div>
           </div>
           <div class="compare-card aura-border">
-            <div class="compare-title">Aura Affective Engine <span class="pill" id="auraScorePill">—</span></div>
-            <div class="compare-body" id="auraReplyBox">Aura's PAD + OCC + Sanitizer output will appear here.</div>
+            <div class="compare-title"><span id="labelB">Option B</span> <span class="pill" id="auraScorePill">—</span></div>
+            <div class="compare-body" id="auraReplyBox">Vote which reply sounds more natural and helpful.</div>
           </div>
+        </div>
+        <div class="export-row" style="grid-template-columns:1fr 1fr 1fr;">
+          <button class="btn-secondary" id="voteABtn">Prefer A</button>
+          <button class="btn-secondary" id="voteTieBtn">Tie</button>
+          <button class="btn-secondary" id="voteBBtn">Prefer B</button>
         </div>
       </div>
     </div>

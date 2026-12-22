@@ -6,25 +6,20 @@ This document details **every high-value next upgrade** we can build to take Aur
 
 ---
 
-## Wave 1: Deeper Intelligence, Streaming Calibration & Semantic Embeddings
-*Highest ROI next upgrades to the core middleware engine.*
+## Wave 1: Deeper Intelligence, Streaming Calibration & Semantic Embeddings *(Implemented in v1.0-wave1)*
+*Highest ROI next upgrades to the core middleware engine — now implemented!*
 
-### 1.1 Local Dense Vector Embeddings for Memory Retrieval
-- **Current state:** `EpisodicMemoryStore` uses hybrid character 3-gram cosine similarity + lexical token overlap + confidence + recency in SQLite.
-- **Upgrade:** Add local semantic embeddings (`all-MiniLM-L6-v2` via `sentence-transformers` or lightweight ONNX Runtime) stored as `BLOB` vectors in SQLite (or `sqlite-vec`) so queries like *"how is my backend going?"* recall *"User is building a chess platform using Go"* even with zero overlapping keywords.
-- **Success metric:** Recall@3 accuracy on paraphrased cross-session memory probes.
+### 1.1 Local Dense Vector Embeddings for Memory Retrieval ✅
+- Implemented in `src/memory/embeddings.py` & `src/memory/episodic.py` (128-dim semantic concept+subword dense vectors stored as `float32 BLOB` in SQLite, with optional `sentence-transformers` `local_files_only` backend).
 
-### 1.2 Sliding-Window Streaming Sanitizer Buffer
-- **Current state:** `stream_turn` streams raw tokens live and applies `OutputSanitizer` at the `done` event.
-- **Upgrade:** Buffer a tiny 4–6 token lookahead window during SSE streaming so banned corporate emojis (`✨`, `🌟`) or robotic prefixes (`"Certainly! As an AI,"`) are stripped **in real time before reaching the client**, eliminating any visual flash when `done` lands.
+### 1.2 Sliding-Window Streaming Sanitizer Buffer ✅
+- Implemented in `src/engine/streaming_sanitizer.py` & `AffectivePipeline.stream_turn()` to strip robotic lead-ins, banned corporate emojis, and duplicate emoji clusters mid-stream.
 
-### 1.3 LLM-as-a-Judge Behavioral Evaluation Rubric
-- **Current state:** `AffectiveEvaluator` checks 6 structural/safety/memory rules deterministically, and `AuraBenchmarkRunner` runs 22 multi-turn scenarios.
-- **Upgrade:** Add a semantic **LLM-Judge Evaluation Pass** (scoring 1–5 on *Empathy Nuance*, *Mixed-Emotion Handling*, *Natural Texting Cadence*, and *Helpfulness*) over a 100–300 conversation golden eval set, plus blind human A/B preference logging.
+### 1.3 LLM-as-a-Judge Behavioral Evaluation Rubric ✅
+- Implemented in `src/engine/judge.py`, `POST /api/judge`, `POST /api/compare/vote`, `GET /api/compare/stats`, and blind A/B voting inside `frontend/`.
 
-### 1.4 Multilingual Affect & Code-Switching Support
-- **Current state:** Heuristic classifiers, negation rules, and slang dictionaries are primarily English.
-- **Upgrade:** Support Hinglish, Spanish, French, and multilingual texting expressions (e.g., *"yaar"*, *"bhai"*, *"qué tal"*) with language-aware casual casing and emoji norms.
+### 1.4 Multilingual Affect & Code-Switching Support ✅
+- Implemented in `src/engine/classifier.py`, `src/engine/prompt_builder.py`, and `src/llm/smart_responder.py` supporting Hinglish, Spanish, and French code-switching.
 
 ---
 

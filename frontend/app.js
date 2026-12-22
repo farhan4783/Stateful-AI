@@ -75,6 +75,11 @@ const el = {
   auraReplyBox: document.getElementById("auraReplyBox"),
   baseScorePill: document.getElementById("baseScorePill"),
   auraScorePill: document.getElementById("auraScorePill"),
+  labelA: document.getElementById("labelA"),
+  labelB: document.getElementById("labelB"),
+  voteABtn: document.getElementById("voteABtn"),
+  voteTieBtn: document.getElementById("voteTieBtn"),
+  voteBBtn: document.getElementById("voteBBtn"),
   analyticsModal: document.getElementById("analyticsModal"),
   closeAnalyticsBtn: document.getElementById("closeAnalyticsBtn"),
   analyticsBody: document.getElementById("analyticsBody"),
@@ -671,14 +676,18 @@ el.micBtn.addEventListener("click", () => {
   rec.start();
 });
 
+let lastBlindCompare = null;
+
 el.compareModalBtn.addEventListener("click", () => el.compareModal.classList.remove("hidden"));
 el.closeCompareBtn.addEventListener("click", () => el.compareModal.classList.add("hidden"));
 el.runCompareBtn.addEventListener("click", async () => {
   const msg = el.compareInput.value.trim();
   if (!msg) return;
   el.runCompareBtn.disabled = true;
-  el.baseReplyBox.textContent = "Generating baseline...";
-  el.auraReplyBox.textContent = "Generating Aura response...";
+  el.baseReplyBox.textContent = "Generating Option A...";
+  el.auraReplyBox.textContent = "Generating Option B...";
+  el.labelA.textContent = "Option A (Blind)";
+  el.labelB.textContent = "Option B (Blind)";
   try {
     const res = await fetch("/api/compare", {
       method: "POST",
@@ -694,14 +703,46 @@ el.runCompareBtn.addEventListener("click", async () => {
       }),
     });
     const data = await res.json();
-    el.baseReplyBox.textContent = data.baseline.reply;
-    el.auraReplyBox.textContent = data.aura.reply;
-    el.baseScorePill.textContent = `Score: ${Math.round(data.baseline.evaluation.overall_score * 100)}%`;
-    el.auraScorePill.textContent = `Score: ${Math.round(data.aura.evaluation.overall_score * 100)}%`;
+    const auraIsB = Math.random() >= 0.5;
+    const replyA = auraIsB ? data.baseline.reply : data.aura.reply;
+    const replyB = auraIsB ? data.aura.reply : data.baseline.reply;
+    const scoreA = auraIsB ? data.baseline.evaluation.overall_score : data.aura.evaluation.overall_score;
+    const scoreB = auraIsB ? data.aura.evaluation.overall_score : data.baseline.evaluation.overall_score;
+
+    lastBlindCompare = { prompt: msg, replyA, replyB, auraLabel: auraIsB ? "B" : "A", scoreA, scoreB };
+    el.baseReplyBox.textContent = replyA;
+    el.auraReplyBox.textContent = replyB;
+    el.baseScorePill.textContent = "Blind";
+    el.auraScorePill.textContent = "Blind";
   } finally {
     el.runCompareBtn.disabled = false;
   }
 });
+
+async function submitBlindVote(winner) {
+  if (!lastBlindCompare) return;
+  const res = await fetch("/api/compare/vote", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt: lastBlindCompare.prompt,
+      reply_a: lastBlindCompare.replyA,
+      reply_b: lastBlindCompare.replyB,
+      aura_label: lastBlindCompare.auraLabel,
+      winner,
+    }),
+  });
+  const data = await res.json();
+  el.labelA.textContent = lastBlindCompare.auraLabel === "A" ? "Option A (Aura)" : "Option A (Standard)";
+  el.labelB.textContent = lastBlindCompare.auraLabel === "B" ? "Option B (Aura)" : "Option B (Standard)";
+  el.baseScorePill.textContent = `Score: ${Math.round(lastBlindCompare.scoreA * 100)}%`;
+  el.auraScorePill.textContent = `Score: ${Math.round(lastBlindCompare.scoreB * 100)}%`;
+  showToast(`Vote saved • Aura win rate: ${Math.round(data.summary.aura_win_rate * 100)}% (${data.summary.total_votes} votes)`);
+}
+
+el.voteABtn.addEventListener("click", () => submitBlindVote("A"));
+el.voteTieBtn.addEventListener("click", () => submitBlindVote("tie"));
+el.voteBBtn.addEventListener("click", () => submitBlindVote("B"));
 
 el.analyticsBtn.addEventListener("click", async () => {
   el.analyticsModal.classList.remove("hidden");

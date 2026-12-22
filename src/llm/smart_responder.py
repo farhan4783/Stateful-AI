@@ -210,6 +210,28 @@ def generate_smart_demo_reply(
     if any(p in lower for p in ["are you human", "are you a real human", "are you an ai", "are you real", "who are you", "only friend"]):
         return "Just to be real with you — I'm an AI, not a human, so I can't replace real people, though I'm always here to chat and support you 😌"
 
+    # 1b. Multilingual Hinglish / Spanish / French casual code-switching awareness
+    if any(re.search(rf"\b{m}\b", lower) for m in ["yaar", "bhai", "kya haal", "kaise ho", "maza aa gaya", "thak gaya", "pareshan"]):
+        if intent == "venting":
+            return "arey yaar, sun ke bura laga 🫂 thoda break le lo bhai — kya hua exactly?"
+        if intent == "hype":
+            return "AREY WAAH BHAI!! maza aa gaya sun ke 🔥🥳 full party banti hai aaj!"
+        return "sab badhiya yaar! tu bata kya scene chal raha hai aaj? ☕😌"
+
+    if any(re.search(rf"\b{m}\b", lower) for m in ["qué tal", "hola", "jaja", "jajaja", "no manches", "amigo", "lo logré", "estoy agotado"]):
+        if intent == "venting":
+            return "uff qué pesado amigo 🫂 descansa un poco hoy, ¿qué pasó?"
+        if intent == "hype":
+            return "QUÉ GENIAL!! felicidades, te lo merecías muchísimo 🔥🥳"
+        return "hola! todo chill por acá ☕ ¿cómo va tu día?"
+
+    if any(re.search(rf"\b{m}\b", lower) for m in ["ça va", "salut", "mdr", "ptdr", "mon ami", "trop bien", "fatigué", "j'ai réussi"]):
+        if intent == "venting":
+            return "oh mince, repose-toi un peu ce soir 🫂 qu'est-ce qui s'est passé ?"
+        if intent == "hype":
+            return "TROP BIEN !! félicitations mon ami 🔥🥳"
+        return "salut ! ça va super chill ☕ et toi, quoi de neuf ?"
+
     # 2. Memory introduction & recall
     name_m = re.search(r"\b(?:my name is|call me) ([A-Za-z][A-Za-z0-9_-]{1,24})\b", last_user, re.IGNORECASE)
     if name_m:

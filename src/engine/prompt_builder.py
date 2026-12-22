@@ -94,14 +94,23 @@ class PromptBuilder:
             )
 
         user_affect_block = ""
+        lang_directive = ""
         if user_affect:
             sec = f", secondary={user_affect.secondary_emotion}" if user_affect.secondary_emotion else ""
             needs = ", ".join(user_affect.needs) if user_affect.needs else "none"
             user_affect_block = (
                 f"- User Affect (separate from yours): primary={user_affect.primary_emotion}{sec}, "
                 f"valence={user_affect.valence:+.2f}, arousal={user_affect.arousal:+.2f}, "
-                f"intensity={user_affect.intensity:.2f}, confidence={user_affect.confidence:.2f}, needs=[{needs}]\n"
+                f"intensity={user_affect.intensity:.2f}, confidence={user_affect.confidence:.2f}, "
+                f"lang={user_affect.detected_language}, needs=[{needs}]\n"
             )
+            if user_affect.detected_language != "en":
+                lang_names = {"hinglish": "Hinglish", "es": "Spanish", "fr": "French"}
+                lname = lang_names.get(user_affect.detected_language, user_affect.detected_language)
+                lang_directive = (
+                    f"- Language & Code-Switching: The user is texting in {lname}. "
+                    f"Mirror their natural {lname} texting rhythm and casual idioms authentically.\n"
+                )
 
         expr_block = ""
         if assistant_expression:
@@ -175,6 +184,7 @@ class PromptBuilder:
             f"- Voice & Tone: {archetype.get('tone', '')}\n"
             f"- Cadence: {archetype.get('pacing', '')}\n"
             f"- Closeness Guidance: {rapport_tier.get('directives', '')}\n"
+            f"{lang_directive}"
             f"- Emoji Rules: {emoji_directive}\n"
             f"- Length: {length_directive}"
         )

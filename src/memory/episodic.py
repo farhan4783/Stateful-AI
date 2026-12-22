@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from src.config import get_db_path
+from src.memory.embeddings import compute_dense_embedding, cosine_similarity, pack_embedding, unpack_embedding
 from src.memory.privacy import contains_sensitive_secret, redact_pii
 
 STOPWORDS = {
@@ -83,6 +84,7 @@ class EpisodicMemoryStore:
                     summary TEXT NOT NULL UNIQUE,
                     confidence REAL NOT NULL DEFAULT 0.85,
                     emotional_weight REAL NOT NULL,
+                    embedding BLOB,
                     expires_at TEXT,
                     created_at TEXT NOT NULL
                 );
@@ -95,6 +97,8 @@ class EpisodicMemoryStore:
                 conn.execute("ALTER TABLE episodic_memories ADD COLUMN memory_type TEXT NOT NULL DEFAULT 'episodic'")
             if "confidence" not in cols:
                 conn.execute("ALTER TABLE episodic_memories ADD COLUMN confidence REAL NOT NULL DEFAULT 0.85")
+            if "embedding" not in cols:
+                conn.execute("ALTER TABLE episodic_memories ADD COLUMN embedding BLOB")
             if "expires_at" not in cols:
                 conn.execute("ALTER TABLE episodic_memories ADD COLUMN expires_at TEXT")
 
@@ -229,13 +233,14 @@ class EpisodicMemoryStore:
                     if existing_key:
                         if existing_key["summary"] == summary:
                             continue
+                        emb_blob = pack_embedding(compute_dense_embedding(summary))
                         conn.execute(
                             """
                             UPDATE episodic_memories
-                            SET summary = ?, confidence = ?, emotional_weight = ?, session_id = ?, created_at = ?
+                            SET summary = ?, confidence = ?, emotional_weight = ?, embedding = ?, session_id = ?, created_at = ?
                             WHERE id = ?
                             """,
-                            (summary, conf, weight, session_id, now_iso, existing_key["id"]),
+                            (summary, conf, weight, emb_blob, session_id, now_iso, existing_key["id"]),
                         )
                         stored.append(
                             {
@@ -259,13 +264,14 @@ class EpisodicMemoryStore:
                 if any(_cosine_counter(s_vec, _char_ngrams(ex["summary"])) >= 0.88 for ex in existing_rows):
                     continue
 
+                emb_blob = pack_embedding(compute_dense_embedding(summary))
                 cur = conn.execute(
                     """
                     INSERT OR IGNORE INTO episodic_memories
-                    (session_id, fact_key, memory_type, category, summary, confidence, emotional_weight, expires_at, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (session_id, fact_key, memory_type, category, summary, confidence, emotional_weight, embedding, expires_at, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (session_id, fact_key, mem_type, category, summary, conf, weight, expires_iso, now_iso),
+                    (session_id, fact_key, mem_type, category, summary, conf, weight, emb_blob, expires_iso, now_iso),
                 )
                 if cur.rowcount > 0:
                     rec = {
@@ -285,7 +291,7 @@ class EpisodicMemoryStore:
         return stored
 
     def recall(self, query: str, limit: int = 4, memory_enabled: bool = True) -> list[str]:
-        """Hybrid retrieval: character-ngram cosine + keyword overlap + confidence + recency."""
+        """Hybrid retrieval: dense vector cosine + character-ngram cosine + keyword overlap + confidence + recency."""
         if not memory_enabled:
             return []
 
@@ -293,7 +299,7 @@ class EpisodicMemoryStore:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, session_id, fact_key, memory_type, category, summary, confidence, emotional_weight, expires_at, created_at
+                SELECT id, session_id, fact_key, memory_type, category, summary, confidence, emotional_weight, embedding, expires_at, created_at
                 FROM episodic_memories
                 WHERE expires_at IS NULL OR expires_at > ?
                 ORDER BY id DESC LIMIT 150
@@ -304,6 +310,7 @@ class EpisodicMemoryStore:
         if not rows:
             return []
 
+        q_vec = compute_dense_embedding(query)
         q_tokens = set(_tokenize(query))
         q_grams = _char_ngrams(query)
         is_project_query = any(w in query.lower() for w in ["project", "progress", "working on", "app", "backend", "build"])
@@ -313,16 +320,19 @@ class EpisodicMemoryStore:
 
         for idx, row in enumerate(rows):
             summary = row["summary"]
+            m_vec = unpack_embedding(row["embedding"]) if row["embedding"] else compute_dense_embedding(summary)
+            dense_sim = max(0.0, cosine_similarity(q_vec, m_vec))
             m_tokens = set(_tokenize(summary))
             keyword_overlap = len(q_tokens & m_tokens) / max(len(q_tokens), 1)
             char_sim = _cosine_counter(q_grams, _char_ngrams(summary))
-            recency_bonus = (total - idx) / total * 0.22
-            identity_bonus = 0.22 if row["category"] == "identity" else 0.0
-            project_bonus = 0.38 if (is_project_query and row["category"] in {"project", "tech_preference", "ongoing_challenge", "milestone"}) else 0.0
+            recency_bonus = (total - idx) / total * 0.20
+            identity_bonus = 0.20 if row["category"] == "identity" else 0.0
+            project_bonus = 0.35 if (is_project_query and row["category"] in {"project", "tech_preference", "ongoing_challenge", "milestone"}) else 0.0
 
             score = (
-                keyword_overlap * 1.4
-                + char_sim * 1.3
+                dense_sim * 1.8
+                + keyword_overlap * 1.2
+                + char_sim * 0.9
                 + float(row["confidence"]) * 0.25
                 + float(row["emotional_weight"]) * 0.25
                 + recency_bonus
@@ -352,16 +362,17 @@ class EpisodicMemoryStore:
         cleaned = redact_pii(summary.strip())
         if not cleaned:
             return False
+        emb_blob = pack_embedding(compute_dense_embedding(cleaned))
         with self._connect() as conn:
             if category:
                 cur = conn.execute(
-                    "UPDATE episodic_memories SET summary = ?, category = ? WHERE id = ?",
-                    (cleaned, category, memory_id),
+                    "UPDATE episodic_memories SET summary = ?, category = ?, embedding = ? WHERE id = ?",
+                    (cleaned, category, emb_blob, memory_id),
                 )
             else:
                 cur = conn.execute(
-                    "UPDATE episodic_memories SET summary = ? WHERE id = ?",
-                    (cleaned, memory_id),
+                    "UPDATE episodic_memories SET summary = ?, embedding = ? WHERE id = ?",
+                    (cleaned, emb_blob, memory_id),
                 )
             return cur.rowcount > 0
 
