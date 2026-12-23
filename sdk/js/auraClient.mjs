@@ -1,4 +1,4 @@
-"""Official JavaScript / ESM SDK for Project AffectiveAI (Aura Middleware) — @aura-ai/client."""
+/** Official JavaScript / ESM SDK for Project AffectiveAI (Aura Middleware) — @aura-ai/client. */
 
 export class AuraClient {
   constructor({ baseUrl = "http://127.0.0.1:8000", apiKey = null } = {}) {

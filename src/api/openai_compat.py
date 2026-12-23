@@ -11,6 +11,7 @@ from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from src.api.auth import resolve_user_id_from_headers
 from src.api.routes import get_pipeline
 
 v1_router = APIRouter(prefix="/v1", tags=["openai-compatible"])
@@ -59,6 +60,7 @@ async def openai_chat_completions(
     x_aura_session_id: str | None = Header(default=None),
     x_aura_provider: str | None = Header(default=None),
     x_aura_api_key: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
 ) -> Any:
     """Allows any OpenAI SDK / app (Cursor, OpenWebUI, LangChain) to use Aura as a drop-in backend."""
     user_msgs = [m.content for m in req.messages if m.role == "user"]
@@ -70,6 +72,7 @@ async def openai_chat_completions(
 
     last_user_message = user_msgs[-1]
     session_id = x_aura_session_id or req.user or "openai-compat-default"
+    user_id = resolve_user_id_from_headers(authorization) or "default"
     preset = _resolve_preset(req.model)
     pipeline = get_pipeline()
 
@@ -87,6 +90,7 @@ async def openai_chat_completions(
                     preset=preset,
                     temperature=req.temperature,
                     extra_system_context=extra_sys,
+                    user_id=user_id,
                 ):
                     lines = raw_sse.strip().splitlines()
                     evt = ""
@@ -132,6 +136,7 @@ async def openai_chat_completions(
             preset=preset,
             temperature=req.temperature,
             extra_system_context=extra_sys,
+            user_id=user_id,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Affective proxy error: {exc}") from exc

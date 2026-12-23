@@ -169,6 +169,16 @@ def test_wave4_extension_v2_and_sdk_packaging():
     pkg = json.loads((root / "sdk" / "js" / "package.json").read_text(encoding="utf-8"))
     assert pkg["name"] == "@aura-ai/client"
     assert (root / "sdk" / "js" / "index.d.ts").exists()
+    mjs_src = (root / "sdk" / "js" / "auraClient.mjs").read_text(encoding="utf-8")
+    assert not mjs_src.lstrip().startswith('"""')
+
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        chk = subprocess.run([node_bin, "--check", str(root / "sdk" / "js" / "auraClient.mjs")], capture_output=True, text=True)
+        assert chk.returncode == 0, chk.stderr
 
     from sdk.python.aura_client import AsyncAuraClient, AuraClient
 

@@ -48,7 +48,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Project AffectiveAI",
     description="Industry-Ready Affective Intelligence Middleware (PAD + OCC + SafetyGate + Memory + Eval)",
-    version="0.7.0",
+    version="1.3.0",
     lifespan=lifespan,
 )
 

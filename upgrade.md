@@ -1,70 +1,89 @@
 # Future Upgrades & Scaling Roadmap (`upgrade.md`)
 
-**Aura** already has a complete **v0.9** Affective Middleware architecture (Time-Decay PAD + OCC Appraisal + Dual Affect + Independent Safety Gate + Normalized Episodic Memory + OpenAI `/v1` Proxy + 22-Case Evaluation Benchmark + QLoRA/DPO Training Pipeline).
-
-This document details **every high-value next upgrade** we can build to take Aura from an industry-ready middleware platform into a full-scale **native emotional AI product**.
+**Aura (`v1.3`)** has completed **Waves 1–4** on top of its core Affective Middleware engine (Time-Decay PAD + 22 OCC Emotions + Dual Affect + Independent Safety Gate + OpenAI `/v1` Proxy + 22-Case Benchmark + QLoRA/DPO Pipeline).
 
 ---
 
-## Wave 1: Deeper Intelligence, Streaming Calibration & Semantic Embeddings *(Implemented in v1.0-wave1)*
-*Highest ROI next upgrades to the core middleware engine — now implemented!*
+## Completed Foundation (Waves 1–4 ✅)
 
-### 1.1 Local Dense Vector Embeddings for Memory Retrieval ✅
-- Implemented in `src/memory/embeddings.py` & `src/memory/episodic.py` (128-dim semantic concept+subword dense vectors stored as `float32 BLOB` in SQLite, with optional `sentence-transformers` `local_files_only` backend).
-
-### 1.2 Sliding-Window Streaming Sanitizer Buffer ✅
-- Implemented in `src/engine/streaming_sanitizer.py` & `AffectivePipeline.stream_turn()` to strip robotic lead-ins, banned corporate emojis, and duplicate emoji clusters mid-stream.
-
-### 1.3 LLM-as-a-Judge Behavioral Evaluation Rubric ✅
-- Implemented in `src/engine/judge.py`, `POST /api/judge`, `POST /api/compare/vote`, `GET /api/compare/stats`, and blind A/B voting inside `frontend/`.
-
-### 1.4 Multilingual Affect & Code-Switching Support ✅
-- Implemented in `src/engine/classifier.py`, `src/engine/prompt_builder.py`, and `src/llm/smart_responder.py` supporting Hinglish, Spanish, and French code-switching.
-
----
-
-## Wave 2: Phase-2 Native Affective Model Training *(Implemented in v1.1-wave2)*
-*Turning the middleware data flywheel into Aura's own proprietary weights — infrastructure & gating complete.*
-
-### 2.1 Large-Scale Synthetic + Teacher Distillation Pipeline ✅
-- Implemented in `src/training/distill_teacher.py` (`build_prompt_pool`, `load_prompts_from_jsonl`, `run_distillation`) & `POST /api/training/distill`: simulates multi-turn PAD+OCC+Safety trajectories, filters via both `AffectiveEvaluator` and `AffectiveJudge`, merges live user-consented golden turns, enforces zero PII/leakage, and outputs curated `train/val` SFT+DPO JSONL splits with SHA256 `distillation_manifest.json`.
-
-### 2.2 Multi-Turn PAD-Conditioned LoRA Fine-Tuning & Serving Bundle Export ✅
-- Upgraded `src/training/train_qlora_dpo.py` with `format_multiturn_sft_messages`, chained `--stage all` (`SFT -> merge -> DPO`), CPU `--dry-run` pre-flight validation (`prepare_training_plan`), `training_manifest.json`, Ollama `Modelfile`, vLLM `<200ms` OpenAI-compatible serving config (`write_vllm_serving_config`), and `llama.cpp` `Q4_K_M` GGUF quantization script (`write_gguf_export_script`).
-
-### 2.3 Automated Benchmark-Gated Model Promotion ✅
-- Implemented in `src/training/release_gate.py` (`ModelReleaseGate`, `evaluate_live_release_gate`) & `POST /api/training/release-gate`: blocks promotion (`exit 1` / `status: BLOCKED`) unless candidate achieves `100%` crisis/boundary safety, beats the unsteered base model on naturalness + benchmark score, and preserves response integrity against Phase-1 middleware, writing `release_manifest.json` only on approval.
+- **Wave 1 (`v1.0-wave1`) — Core Engine Intelligence & Calibration:**
+  - 128-dim local dense vector embeddings stored as `float32 BLOB` in SQLite (`src/memory/embeddings.py`, `src/memory/episodic.py`) with optional local `sentence-transformers`.
+  - Real-time word-boundary `StreamingSanitizerBuffer` (`src/engine/streaming_sanitizer.py`) filtering robotic phrases and corporate/duplicate emojis inside SSE streams.
+  - Behavioral Judge (`1.0–5.0` rubric in `src/engine/judge.py`) + Blind A/B voting (`/api/judge`, `/api/compare/vote`, `/api/compare/stats`) + multilingual code-switching (`en`, `hinglish`, `es`, `fr`).
+- **Wave 2 (`v1.1-wave2`) — Phase-2 Training Flywheel & Promotion Gating:**
+  - Teacher distillation & provenance curation (`src/training/distill_teacher.py`, `POST /api/training/distill`) combining `AffectiveEvaluator` + `AffectiveJudge` gating, consented golden turns, and leak-free SFT/DPO splits.
+  - Multi-turn PAD-conditioned training plan, chained `--stage all` (`SFT -> merge -> DPO`), CPU `--dry-run`, vLLM config (`vllm_serve.json`), Ollama `Modelfile`, and `llama.cpp` GGUF export (`src/training/train_qlora_dpo.py`).
+  - Automated benchmark-gated release blocker (`src/training/release_gate.py`, `POST /api/training/release-gate`) enforcing 100% safety and naturalness/benchmark lift before promotion.
+- **Wave 3 (`v1.2-wave3`) — Multi-Tenant Scale, Auth & Observability:**
+  - `CacheBackend` (`InMemoryCacheBackend` + `RedisCacheBackend`) & `PostgresPgVectorStore` schema/HNSW recall adapter (`src/memory/backend.py`).
+  - PBKDF2-SHA256 + HMAC-SHA256 JWT accounts (`src/api/auth.py`), strict `user_id` isolation across sessions/memories/`/v1`, opt-in training consent, and GDPR portability export / one-click erase (`/api/privacy/*`).
+  - Prometheus `GET /metrics` (`src/observability/telemetry.py`) + 9-stage `TraceCollector` pipeline spans.
+- **Wave 4 (`v1.3-wave4`) — Multimodal Voice, Messaging & Publishable SDKs:**
+  - Expressive Voice Pipeline (`src/engine/voice.py`, `/api/voice/*`, `WS /api/ws/voice/{session_id}`) with PAD+emoji SSML, ElevenLabs/Cartesia/OpenAI TTS & Whisper STT adapters.
+  - Discord, Slack (HMAC-verified), and WhatsApp Cloud API adapters (`src/integrations/`), Chrome Extension v2 (`extension/` v0.4.0 with WebSocket mood badge + `MutationObserver` auto-humanize), and PyPI/npm packaged SDKs (`aura-affective`, `@aura-ai/client`).
 
 ---
 
-## Wave 3: Multi-Tenant Production Scale & Enterprise Governance *(Implemented in v1.2-wave3)*
-*Scaling from single-node SQLite to multi-user cloud deployment.*
+## Next Planned Upgrades (Waves 5–8)
 
-### 3.1 PostgreSQL + `pgvector` + Redis Session Store ✅
-- Implemented `CacheBackend` (`InMemoryCacheBackend` default + `RedisCacheBackend` via `AURA_REDIS_URL`) and `PostgresPgVectorStore` DDL/HNSW cosine-distance query adapter in `src/memory/backend.py`, wired into `SecurityAndRateLimitMiddleware` (`src/api/security.py`), `AffectivePipeline.cache`, and `/api/ready`.
+### Wave 5: Live PostgreSQL Runtime Switchover & Semantic Contradiction Engine
+*Eliminate remaining single-node persistence limits and elevate long-term memory accuracy.*
 
-### 3.2 User Accounts, JWT Auth & Per-User Memory Isolation / Privacy Governance ✅
-- Implemented PBKDF2-SHA256 salted password hashing + HMAC-SHA256 JWT tokens in `src/api/auth.py` (`AURA_JWT_SECRET`, `AURA_REQUIRE_AUTH`), `users` table + strict `user_id` scoping across sessions and `(user_id, summary)` episodic memory namespaces, plus `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, `PATCH /api/privacy/consent`, `GET /api/privacy/export`, and `DELETE /api/privacy/user-data`.
+#### 5.1 Unified Active `StorageBackend` Execution (`SQLite` ↔ `PostgreSQL + pgvector`)
+- **Current state:** `PostgresPgVectorStore` in `src/memory/backend.py` provides the PostgreSQL DDL, HNSW index, and `pgvector` recall SQL, while live `SessionStore` and `EpisodicMemoryStore` queries still execute against SQLite.
+- **Upgrade:** Refactor `SessionStore` and `EpisodicMemoryStore` behind an async/sync `StorageBackend` repository layer so setting `AURA_STORAGE_BACKEND=postgres` executes all CRUD, optimistic session locking, user auth, and `<=>` `pgvector` similarity queries directly against PostgreSQL in multi-replica deployments.
 
-### 3.3 Prometheus Metrics & OpenTelemetry-Compatible Span Tracing ✅
-- Exposed `GET /metrics` in Prometheus `0.0.4` exposition format (`aura_requests_total`, `aura_request_latency_seconds` histogram, `aura_llm_retries_total`, `aura_circuit_breaker_open`, `aura_safety_triggers_total`, `aura_stage_duration_ms_avg`) and added `TraceCollector` stage spans (`safety_gate.input` -> `classifier.analyze` -> `memory.recall_and_extract` -> `pad.step_and_occ` -> `prompt.compile` -> `llm.generate` -> `safety_gate.output` -> `sanitizer.calibrate` -> `evaluator.score`) in `src/observability/telemetry.py`.
+#### 5.2 Background Memory Consolidation & Contradiction Resolution
+- **Current state:** Conflicting facts with matching `fact_key` supersede automatically (e.g., `tech:backend`), while non-keyed facts rely on character 3-gram deduplication (`>= 0.88`).
+- **Upgrade:** Add an asynchronous consolidation job that detects semantic contradictions across free-form memories (e.g., *"moved from Mumbai to Bengaluru"*, *"switched from night shift to mornings"*), archives superseded statements with timestamps instead of keeping stale contradictions, and summarizes clusters of aging episodic events before TTL expiry.
 
----
-
-## Wave 4: Multimodal Voice, Ecosystem Plugins & SDK Distribution *(Implemented in v1.3-wave4)*
-*Expanding Aura across every place users talk.*
-
-### 4.1 Expressive Neural Voice Pipeline (Real-Time Audio) ✅
-- Implemented `src/engine/voice.py` (`compile_voice_prosody`, `VoicePipelineService`, SSML generation, clause segmentation, ElevenLabs/Cartesia/OpenAI TTS & Whisper STT adapters), `POST /api/voice/prosody`, `POST /api/voice/turn`, `WS /api/ws/voice/{session_id}`, and clause-paused Web Speech modulation in `frontend/app.js`.
-
-### 4.2 Messaging & Workspace Integrations + Extension v2 + Publishable SDKs ✅
-- Implemented shared-pipeline **Discord** (`src/integrations/discord_bot.py` & `POST /api/integrations/discord/interactions`), **Slack Events** (`src/integrations/slack_whatsapp.py` & `POST /api/integrations/slack/events` with HMAC-SHA256 verification), and **WhatsApp Cloud API** (`GET/POST /api/integrations/whatsapp/webhook`) adapters.
-- Upgraded **Chrome Extension v2** (`extension/manifest.json` v0.4.0, `extension/content.js`, `extension/popup.html`, `extension/popup.js`) with persistent WebSocket connection (`/api/ws/{session_id}`), live inline PAD mood badge, and opt-in `MutationObserver` auto-humanization.
-- Packaged publishable SDKs: PyPI-ready `aura-affective` (`sdk/python/pyproject.toml`, `sdk/python/aura_affective/`, `sdk/python/aura_client.py`) and npm-ready `@aura-ai/client` (`sdk/js/package.json`, `sdk/js/index.d.ts`, `sdk/js/auraClient.mjs`).
+#### 5.3 Pre-Bundled Dense Bi-Encoder + Cross-Encoder Reranker
+- **Current state:** Zero-dependency 128-dim semantic concept projection with optional offline `sentence-transformers`.
+- **Upgrade:** Add a two-stage local retrieval mode (`BAAI/bge-small-en-v1.5` bi-encoder candidate retrieval + lightweight cross-encoder reranker) plus a `scripts/download_embeddings.py` warm-cache helper and retrieval precision@k evaluation cases in `src/engine/benchmark.py`.
 
 ---
 
-## Suggested Execution Order
-1. **Next Sprint:** Wave 1.1 (Dense Vector Memory) + Wave 1.2 (Streaming Sanitizer Buffer) + Wave 1.3 (LLM-Judge Rubric).
-2. **Following Sprint:** Wave 2.1 + 2.2 (Distill 10k–50k dataset and train **Aura Native v1.0** on `Qwen 2.5 14B`).
-3. **Production Launch Sprint:** Wave 3.1 + 3.2 (PostgreSQL/pgvector + multi-user auth + consent governance).
+### Wave 6: Native Model Training Execution & Full-Duplex Streaming Audio
+*Execute Direction 2 model weights end-to-end and upgrade voice from turn-based to real-time duplex.*
+
+#### 6.1 Large-Scale Teacher Distillation & Aura Native `v1.0` Weight Training
+- **Current state:** Distillation, dry-run validation, vLLM/GGUF export, and `ModelReleaseGate` are implemented and verified; GPU QLoRA/DPO training has not yet been executed on a large curated dataset.
+- **Upgrade:** Run `src/training/distill_teacher.py` with frontier teachers across **10,000–50,000 SFT + 10,000 DPO** multi-turn affective dialogues, execute `src/training/train_qlora_dpo.py --stage all --merge-adapter` on `Qwen/Qwen2.5-14B-Instruct`, quantize `Q4_K_M` GGUF / AWQ, serve over vLLM (`<200ms` TTFT), and validate against a **300-scenario human-preference benchmark** through `release_gate.py`.
+
+#### 6.2 Full-Duplex WebRTC / Binary WebSocket Voice with Barge-In VAD
+- **Current state:** `POST /api/voice/turn` and `WS /api/ws/voice/{session_id}` operate on whole-turn transcripts or single audio blobs.
+- **Upgrade:** Add streaming PCM/Opus binary frames on `WS /api/ws/voice/{session_id}` with energy/Silero **Voice Activity Detection (VAD)**, mid-sentence **user barge-in cancellation** (halting TTS playback + updating `Stimulus` interruption affect), local streaming `faster-whisper`, and chunked ElevenLabs/Cartesia WebSocket audio output.
+
+---
+
+### Wave 7: Multimodal Vision, Proactive Companion Loops & Team Workspaces
+*Make Aura visually aware and proactively helpful across group workspaces.*
+
+#### 7.1 Affect-Calibrated Multimodal Vision & Screenshot Understanding
+- **Current state:** Chat & `/v1/chat/completions` accept text messages (`OpenAIMessage.content: str`).
+- **Upgrade:** Support multimodal image/screenshot inputs (`image_url` / uploaded PNG/JPEG) with visual affect cues—reacting with celebratory hype to achievement screenshots, empathetic calm to stressful error/rejection screenshots, and zero-emoji crisp debugging for terminal/stack-trace screenshots.
+
+#### 7.2 Proactive Mood Check-Ins & Milestone Follow-Ups
+- **Current state:** Aura reacts only when the user sends a message.
+- **Upgrade:** Build an opt-in scheduled follow-up worker that surfaces time-sensitive episodic events stored in memory (*"big presentation tomorrow"*, *"interview on Friday"*) and triggers gentle, timezone-aware check-ins via Telegram, Discord, Slack, or WhatsApp—governed by per-user quiet hours and anti-dependency frequency limits.
+
+#### 7.3 Workspace & Channel-Scoped Shared Memory (Discord / Slack)
+- **Current state:** Bots map channel+user pairs (`dc_<channel>_<user>`, `slack_<channel>_<user>`) onto isolated sessions.
+- **Upgrade:** Separate **private per-user semantic memory** (personal tone/preferences) from **shared guild/channel episodic context** (ongoing team sprint/project context) with explicit `/forget-channel` and admin retention controls.
+
+---
+
+### Wave 8: Enterprise Security Hardening, CI Load Verification & Package Publishing
+*Turn the repository into a hardened, observable, one-command cloud & developer distribution.*
+
+#### 8.1 Expanded CI Pipeline (Lint, Typecheck, JS Check, Browser E2E & Load Testing)
+- **Current state:** `.github/workflows/ci.yml` runs `pytest -v` and `python -m src.engine.benchmark`.
+- **Upgrade:** Add `ruff check`, `mypy` static type checks, `node --check` over `frontend/` + `extension/` + `sdk/js/`, Playwright frontend smoke tests, `pip-audit` dependency vulnerability scans, and a `locust` benchmark (`100+` concurrent SSE streams verifying p95 latency and zero SQLite lock contention).
+
+#### 8.2 Envelope-Encrypted Provider Key Vault & JWT Refresh/Revocation
+- **Current state:** Clients pass provider API keys per request or rely on `.env`, and JWTs are stateless (`AURA_JWT_TTL_SECONDS`).
+- **Upgrade:** Add user-scoped **Fernet/AES-GCM encrypted provider key storage**, short-lived access tokens + `/api/auth/refresh` + `/api/auth/logout` token revocation lists backed by Redis `CacheBackend`, and brute-force login lockout protection.
+
+#### 8.3 Public Distribution (PyPI, npm, Chrome Web Store & Helm/Grafana)
+- **Current state:** Packaging metadata lives in `sdk/python/pyproject.toml`, `sdk/js/package.json`, `extension/manifest.json`, and `Dockerfile`.
+- **Upgrade:** Automate tagged release workflows to publish `aura-affective` on PyPI and `@aura-ai/client` on npm, add automated extension zipping for Chrome Web Store submission, and include `deploy/helm/` Kubernetes manifests alongside a pre-built Grafana JSON dashboard consuming `GET /metrics`.

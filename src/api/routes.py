@@ -195,7 +195,7 @@ class VoiceTurnRequest(BaseModel):
 
 @router.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "affective-ai", "version": "0.7.0"}
+    return {"status": "ok", "service": "affective-ai", "version": "1.3.0"}
 
 
 @router.get("/ready")
@@ -744,7 +744,10 @@ async def chat_stream(
 
 
 @router.post("/plugin/steer")
-async def plugin_steer(req: PluginSteerRequest) -> dict[str, Any]:
+async def plugin_steer(
+    req: PluginSteerRequest,
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, Any]:
     """Browser extension helper: computes PAD+OCC mood + safety gate and returns a compact steering prefix."""
     pipeline = get_pipeline()
     ctx = await pipeline.prepare_turn(
@@ -752,6 +755,7 @@ async def plugin_steer(req: PluginSteerRequest) -> dict[str, Any]:
         session_id=req.session_id,
         preset=req.preset,
         emoji_intensity=req.emoji_intensity,
+        user_id=user_id,
     )
     next_state: AffectiveState = ctx["next_state"]
     safety = ctx["safety"]
@@ -789,10 +793,13 @@ async def plugin_steer(req: PluginSteerRequest) -> dict[str, Any]:
 
 
 @router.post("/plugin/sanitize")
-async def plugin_sanitize(req: PluginSanitizeRequest) -> dict[str, Any]:
+async def plugin_sanitize(
+    req: PluginSanitizeRequest,
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, Any]:
     """Browser extension helper: sanitizes an existing ChatGPT/Claude/Gemini response."""
     pipeline = get_pipeline()
-    session = pipeline.store.get_or_create_session(req.session_id)
+    session = pipeline.store.get_or_create_session(req.session_id, user_id=user_id)
     state = AffectiveState.from_dict(session["state"])
     stimulus = pipeline.classifier.classify_heuristic(req.user_message)
     sanitizer = OutputSanitizer()
