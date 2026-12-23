@@ -1,4 +1,4 @@
-"""Official JavaScript / ESM SDK for Project AffectiveAI (Aura Middleware)."""
+"""Official JavaScript / ESM SDK for Project AffectiveAI (Aura Middleware) — @aura-ai/client."""
 
 export class AuraClient {
   constructor({ baseUrl = "http://127.0.0.1:8000", apiKey = null } = {}) {
@@ -7,6 +7,34 @@ export class AuraClient {
     if (apiKey) {
       this.headers.Authorization = `Bearer ${apiKey}`;
     }
+  }
+
+  setToken(token) {
+    this.headers.Authorization = `Bearer ${token}`;
+  }
+
+  async register(username, password, trainingConsent = false) {
+    const res = await fetch(`${this.baseUrl}/api/auth/register`, {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ username, password, training_consent: trainingConsent }),
+    });
+    if (!res.ok) throw new Error(`Aura register failed: ${res.status}`);
+    const data = await res.json();
+    if (data.access_token) this.setToken(data.access_token);
+    return data;
+  }
+
+  async login(username, password) {
+    const res = await fetch(`${this.baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ username, password }),
+    });
+    if (!res.ok) throw new Error(`Aura login failed: ${res.status}`);
+    const data = await res.json();
+    if (data.access_token) this.setToken(data.access_token);
+    return data;
   }
 
   async chat({ message, sessionId = null, preset = "balanced", doubleText = false, idempotencyKey = null, studioOverride = null }) {
@@ -62,6 +90,58 @@ export class AuraClient {
       body: JSON.stringify({ message, preset }),
     });
     if (!res.ok) throw new Error(`Aura compare failed: ${res.status}`);
+    return res.json();
+  }
+
+  async judge(userMessage, responseText) {
+    const res = await fetch(`${this.baseUrl}/api/judge`, {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ user_message: userMessage, response_text: responseText }),
+    });
+    if (!res.ok) throw new Error(`Aura judge failed: ${res.status}`);
+    return res.json();
+  }
+
+  async voiceTurn({ message = null, audioB64 = null, sessionId = null, ttsProvider = null } = {}) {
+    const res = await fetch(`${this.baseUrl}/api/voice/turn`, {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ message, audio_b64: audioB64, session_id: sessionId, tts_provider: ttsProvider }),
+    });
+    if (!res.ok) throw new Error(`Aura voiceTurn failed: ${res.status}`);
+    return res.json();
+  }
+
+  async voiceProsody(text, sessionId = null) {
+    const res = await fetch(`${this.baseUrl}/api/voice/prosody`, {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ text, session_id: sessionId }),
+    });
+    if (!res.ok) throw new Error(`Aura voiceProsody failed: ${res.status}`);
+    return res.json();
+  }
+
+  async listMemories() {
+    const res = await fetch(`${this.baseUrl}/api/memories`, { headers: this.headers });
+    if (!res.ok) throw new Error(`Aura memories failed: ${res.status}`);
+    const data = await res.json();
+    return data.memories || [];
+  }
+
+  async privacyExport() {
+    const res = await fetch(`${this.baseUrl}/api/privacy/export`, { headers: this.headers });
+    if (!res.ok) throw new Error(`Aura privacyExport failed: ${res.status}`);
+    return res.json();
+  }
+
+  async privacyDeleteAll(deleteAccount = false) {
+    const res = await fetch(`${this.baseUrl}/api/privacy/user-data?delete_account=${deleteAccount}`, {
+      method: "DELETE",
+      headers: this.headers,
+    });
+    if (!res.ok) throw new Error(`Aura privacyDeleteAll failed: ${res.status}`);
     return res.json();
   }
 

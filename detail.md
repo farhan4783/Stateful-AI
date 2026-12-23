@@ -262,3 +262,15 @@ We architected a two-direction roadmap documented in `implementation_plan.md`:
    - Added salted PBKDF2-SHA256 passwords and HMAC-SHA256 JWT tokens (`/api/auth/register`, `/api/auth/login`, `/api/auth/me`), strict `user_id` isolation across sessions, episodic memories (`UNIQUE(user_id, summary)`), and analytics, plus opt-in training consent (`PATCH /api/privacy/consent`, `/api/export/all?respect_consent=true`), portability export (`GET /api/privacy/export`), and GDPR one-click erasure (`DELETE /api/privacy/user-data`).
 3. **Prometheus `/metrics` & Stage Span Tracing (`src/observability/telemetry.py`, `src/engine/pipeline.py`, `src/api/main.py`):**
    - Added `GET /metrics` in Prometheus `0.0.4` format (`aura_requests_total`, `aura_request_latency_seconds` histogram, `aura_llm_retries_total`, `aura_circuit_breaker_open`, `aura_safety_triggers_total`, `aura_stage_duration_ms_avg`) and `TraceCollector` spans across every stage of `AffectivePipeline`.
+
+---
+
+## 14. v1.3-Wave4 Upgrades Completed (from `upgrade.md`)
+
+1. **Expressive Neural Voice Pipeline (`src/engine/voice.py`, `src/api/routes.py`, `frontend/app.js`):**
+   - Added `compile_voice_prosody()` generating PAD + emoji-driven `rate`, `pitch`, `warmth`, `energy`, valid `<speak><prosody>...<break/></speak>` SSML, segmented breath pauses, ElevenLabs `voice_settings`, and Cartesia emotion controls; exposed `POST /api/voice/prosody`, `POST /api/voice/turn`, and real-time `WS /api/ws/voice/{session_id}` alongside clause-paused Web Speech playback.
+2. **Discord, Slack & WhatsApp Integrations (`src/integrations/discord_bot.py`, `src/integrations/slack_whatsapp.py`):**
+   - Added `DiscordAffectiveAdapter`, `SlackAffectiveAdapter` (with HMAC-SHA256 `X-Slack-Signature` validation), and `WhatsAppAffectiveAdapter` wired to `AffectivePipeline` via `/api/integrations/discord/interactions`, `/api/integrations/slack/events`, and `/api/integrations/whatsapp/webhook`.
+3. **Chrome Extension v2 & Publishable PyPI/npm SDKs (`extension/`, `sdk/python/`, `sdk/js/`):**
+   - Upgraded `extension/` to v0.4.0 with persistent WebSocket `/api/ws/{session_id}` sync, an inline PAD mood badge, and toggleable `MutationObserver` auto-humanization.
+   - Packaged `aura-affective` (`sdk/python/pyproject.toml`, `sdk/python/aura_affective/`) and `@aura-ai/client` (`sdk/js/package.json`, `sdk/js/index.d.ts`, `sdk/js/auraClient.mjs`) with full auth, voice, privacy, evaluation, and streaming methods.

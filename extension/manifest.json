@@ -1,12 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "Aura — Affective AI Middleware Plugin",
-  "version": "0.3.0",
-  "description": "Sits on top of ChatGPT, Claude, and Gemini to inject stateful PAD+OCC emotions and humanize replies.",
+  "name": "Aura — Affective AI Middleware Plugin v2",
+  "version": "0.4.0",
+  "description": "Sits on top of ChatGPT, Claude, and Gemini with WebSocket PAD mood badge sync and automatic reply-stream humanization.",
   "permissions": ["storage", "activeTab"],
   "host_permissions": [
     "http://127.0.0.1:8000/*",
-    "http://localhost:8000/*"
+    "http://localhost:8000/*",
+    "ws://127.0.0.1:8000/*",
+    "ws://localhost:8000/*"
   ],
   "action": {
     "default_popup": "popup.html"

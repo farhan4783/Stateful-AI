@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any, Literal
 
@@ -21,6 +22,8 @@ from src.engine.judge import AffectiveJudge
 from src.engine.pipeline import AffectivePipeline
 from src.engine.sanitizer import OutputSanitizer
 from src.engine.state_machine import AffectiveState
+from src.engine.voice import VoicePipelineService, compile_voice_prosody
+from src.integrations import DiscordAffectiveAdapter, SlackAffectiveAdapter, WhatsAppAffectiveAdapter
 from src.memory.backend import PostgresConfig, build_cache_backend
 from src.memory.episodic import EpisodicMemoryStore
 from src.memory.session_store import SessionStore
@@ -166,6 +169,28 @@ class AuthLoginRequest(BaseModel):
 
 class ConsentRequest(BaseModel):
     training_consent: bool
+
+
+class VoiceProsodyRequest(BaseModel):
+    text: str = Field(..., min_length=1)
+    session_id: str | None = None
+    user_message: str | None = None
+    tts_provider: str | None = None
+    voice_id: str | None = None
+
+
+class VoiceTurnRequest(BaseModel):
+    message: str | None = None
+    audio_b64: str | None = None
+    audio_filename: str = "speech.webm"
+    session_id: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+    preset: str | None = None
+    tts_provider: str | None = None
+    voice_id: str | None = None
+    synthesize_audio: bool = True
 
 
 @router.get("/health")
@@ -811,3 +836,151 @@ async def websocket_chat(websocket: WebSocket, session_id: str) -> None:
             )
     except WebSocketDisconnect:
         return
+
+
+@router.post("/voice/prosody")
+async def voice_prosody(
+    req: VoiceProsodyRequest,
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, Any]:
+    """Compile continuous PAD+emoji prosody, SSML, and optional neural TTS audio."""
+    pipeline = get_pipeline()
+    sess = pipeline.store.get_or_create_session(req.session_id, user_id=user_id)
+    state = AffectiveState.from_dict(sess["state"])
+    stim = pipeline.classifier.classify_heuristic(req.user_message) if req.user_message else None
+    prosody = compile_voice_prosody(state, req.text, stimulus=stim)
+    voice_svc = VoicePipelineService()
+    synth = await voice_svc.synthesize_speech(
+        req.text, prosody=prosody, provider=req.tts_provider, voice_id=req.voice_id
+    )
+    return {"session_id": sess["session_id"], **synth}
+
+
+@router.post("/voice/turn")
+async def voice_turn(
+    req: VoiceTurnRequest,
+    user_id: str = Depends(get_optional_user_id),
+) -> dict[str, Any]:
+    """Multimodal Voice Turn: optional Whisper STT -> AffectivePipeline -> Prosody/SSML + optional Neural TTS."""
+    pipeline = get_pipeline()
+    voice_svc = VoicePipelineService()
+    transcript = (req.message or "").strip()
+    stt_info: dict[str, Any] = {"stt_provider": "text_input"}
+
+    if not transcript and req.audio_b64:
+        try:
+            raw_audio = base64.b64decode(req.audio_b64)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid base64 audio payload: {exc}") from exc
+        stt_info = await voice_svc.transcribe_audio(raw_audio, filename=req.audio_filename)
+        transcript = stt_info.get("text", "").strip()
+
+    if not transcript:
+        raise HTTPException(status_code=400, detail="Provide 'message' or base64 'audio_b64' with Whisper STT configured.")
+
+    res = await pipeline.process_turn(
+        user_message=transcript,
+        session_id=req.session_id,
+        provider=req.provider,
+        model=req.model,
+        api_key=req.api_key,
+        preset=req.preset,
+        user_id=user_id,
+    )
+    st = AffectiveState.from_dict(res.state)
+    prosody = compile_voice_prosody(st, res.reply)
+    synth = (
+        await voice_svc.synthesize_speech(
+            res.reply, prosody=prosody, provider=req.tts_provider, voice_id=req.voice_id
+        )
+        if req.synthesize_audio
+        else {"tts_provider": "disabled", "prosody": prosody.to_dict()}
+    )
+    return {
+        "session_id": res.session_id,
+        "transcript": transcript,
+        "stt": stt_info,
+        "reply": res.reply,
+        "state": res.state,
+        "occ": res.occ,
+        "safety": res.safety,
+        **synth,
+    }
+
+
+@router.websocket("/ws/voice/{session_id}")
+async def websocket_voice_stream(websocket: WebSocket, session_id: str) -> None:
+    """Real-time expressive voice WebSocket emitting text tokens + PAD SSML prosody."""
+    await websocket.accept()
+    pipeline = get_pipeline()
+    voice_svc = VoicePipelineService()
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            payload = json.loads(raw)
+            msg = str(payload.get("message") or "").strip()
+            if not msg and payload.get("audio_b64"):
+                stt = await voice_svc.transcribe_audio(base64.b64decode(payload["audio_b64"]))
+                msg = stt.get("text", "").strip()
+            if not msg:
+                await websocket.send_json({"event": "error", "detail": "Empty voice turn message"})
+                continue
+
+            res = await pipeline.process_turn(
+                user_message=msg,
+                session_id=session_id,
+                provider=payload.get("provider"),
+                model=payload.get("model"),
+                api_key=payload.get("api_key"),
+                preset=payload.get("preset"),
+            )
+            prosody = compile_voice_prosody(AffectiveState.from_dict(res.state), res.reply)
+            await websocket.send_json(
+                {
+                    "event": "voice_turn",
+                    "session_id": res.session_id,
+                    "reply": res.reply,
+                    "state": res.state,
+                    "occ": res.occ,
+                    "safety": res.safety,
+                    "prosody": prosody.to_dict(),
+                }
+            )
+    except WebSocketDisconnect:
+        return
+
+
+@router.post("/integrations/discord/interactions")
+async def discord_interactions_webhook(payload: dict[str, Any]) -> dict[str, Any]:
+    adapter = DiscordAffectiveAdapter(pipeline=get_pipeline())
+    return await adapter.handle_interaction(payload)
+
+
+@router.post("/integrations/slack/events")
+async def slack_events_webhook(request: Request) -> dict[str, Any]:
+    raw_body = await request.body()
+    ts = request.headers.get("X-Slack-Request-Timestamp")
+    sig = request.headers.get("X-Slack-Signature")
+    if not SlackAffectiveAdapter.verify_signature(raw_body, ts, sig):
+        raise HTTPException(status_code=401, detail="Invalid Slack signature")
+    payload = json.loads(raw_body.decode("utf-8"))
+    adapter = SlackAffectiveAdapter(pipeline=get_pipeline())
+    return await adapter.handle_event_payload(payload, deliver_reply=bool(payload.get("_deliver", False)))
+
+
+@router.get("/integrations/whatsapp/webhook")
+async def whatsapp_verify_webhook(
+    hub_mode: str | None = Query(default=None, alias="hub.mode"),
+    hub_verify_token: str | None = Query(default=None, alias="hub.verify_token"),
+    hub_challenge: str | None = Query(default=None, alias="hub.challenge"),
+) -> Response:
+    ok, challenge = WhatsAppAffectiveAdapter.verify_webhook(hub_mode, hub_verify_token, hub_challenge)
+    if not ok:
+        raise HTTPException(status_code=403, detail="Invalid WhatsApp webhook verify token")
+    return Response(content=challenge, media_type="text/plain")
+
+
+@router.post("/integrations/whatsapp/webhook")
+async def whatsapp_events_webhook(payload: dict[str, Any]) -> dict[str, Any]:
+    adapter = WhatsAppAffectiveAdapter(pipeline=get_pipeline())
+    return await adapter.handle_webhook_payload(payload, deliver_reply=bool(payload.get("_deliver", False)))

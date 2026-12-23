@@ -1,0 +1,22 @@
+{
+  "name": "@aura-ai/client",
+  "version": "0.4.0",
+  "description": "Official JavaScript / TypeScript SDK for Project AffectiveAI (Aura Middleware).",
+  "type": "module",
+  "main": "./auraClient.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./auraClient.mjs",
+      "types": "./index.d.ts"
+    }
+  },
+  "keywords": [
+    "affective-ai",
+    "aura",
+    "pad-emotion",
+    "llm-middleware",
+    "voice-prosody"
+  ],
+  "license": "MIT"
+}

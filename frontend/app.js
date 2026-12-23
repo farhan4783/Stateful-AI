@@ -166,12 +166,18 @@ function speakWithPad(text, affectiveState) {
   window.speechSynthesis.cancel();
   const cleanText = text.replace(/[\u{1F300}-\u{1FAFF}]/gu, "").trim();
   if (!cleanText) return;
-  const utter = new SpeechSynthesisUtterance(cleanText);
   const p = affectiveState?.pad?.pleasure ?? 0.2;
   const a = affectiveState?.pad?.arousal ?? 0.0;
-  utter.rate = Math.max(0.82, Math.min(1.25, 1.0 + a * 0.22));
-  utter.pitch = Math.max(0.82, Math.min(1.28, 1.0 + p * 0.18));
-  window.speechSynthesis.speak(utter);
+  const baseRate = Math.max(0.84, Math.min(1.24, 1.0 + a * 0.20));
+  const basePitch = Math.max(0.86, Math.min(1.24, 1.0 + p * 0.16));
+  // Segment on clause pauses for natural intonation & breathing rhythm
+  const clauses = cleanText.split(/(?<=[.!?—])\s+|\s*\.\.\.\s*/).map((s) => s.trim()).filter(Boolean);
+  for (const clause of clauses) {
+    const utter = new SpeechSynthesisUtterance(clause);
+    utter.rate = clause.endsWith("!") ? Math.min(1.28, baseRate + 0.04) : baseRate;
+    utter.pitch = clause.endsWith("?") ? Math.min(1.28, basePitch + 0.05) : basePitch;
+    window.speechSynthesis.speak(utter);
+  }
 }
 
 function applyAuraTelemetry(

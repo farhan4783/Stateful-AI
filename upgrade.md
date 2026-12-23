@@ -51,19 +51,16 @@ This document details **every high-value next upgrade** we can build to take Aur
 
 ---
 
-## Wave 4: Multimodal Voice, Ecosystem Plugins & SDK Distribution
+## Wave 4: Multimodal Voice, Ecosystem Plugins & SDK Distribution *(Implemented in v1.3-wave4)*
 *Expanding Aura across every place users talk.*
 
-### 4.1 Expressive Neural Voice Pipeline (Real-Time Audio)
-- **Current state:** Browser Web Speech STT + PAD-modulated `speechSynthesis` (pitch/rate).
-- **Upgrade:** Integrate WebRTC / WebSocket streaming audio with **Whisper** (STT) and prosody-controllable neural TTS (**Cartesia / ElevenLabs / Matcha-TTS / Emojivoice**), mapping PAD coordinates + emojis directly into breath pauses, laughter, warmth, and vocal intonation.
+### 4.1 Expressive Neural Voice Pipeline (Real-Time Audio) ✅
+- Implemented `src/engine/voice.py` (`compile_voice_prosody`, `VoicePipelineService`, SSML generation, clause segmentation, ElevenLabs/Cartesia/OpenAI TTS & Whisper STT adapters), `POST /api/voice/prosody`, `POST /api/voice/turn`, `WS /api/ws/voice/{session_id}`, and clause-paused Web Speech modulation in `frontend/app.js`.
 
-### 4.2 Messaging & Workspace Integrations
-- **Current state:** FastAPI Web UI, CLI (`cli_test.py`), Chrome Extension (`extension/`), and Telegram Bot (`bot_telegram.py`).
-- **Upgrade:**
-  - **Discord Bot** & **WhatsApp Cloud API / Slack App** adapters sharing the same `AffectivePipeline`.
-  - **Chrome Extension v2:** Persistent WebSocket connection to Aura backend, automatic reply-stream humanization, and an inline PAD mood badge inside ChatGPT, Claude, and Gemini.
-  - **Publish SDKs:** Package and publish `aura-affective` on **PyPI** (`sdk/python/`) and `@aura-ai/client` on **npm** (`sdk/js/`).
+### 4.2 Messaging & Workspace Integrations + Extension v2 + Publishable SDKs ✅
+- Implemented shared-pipeline **Discord** (`src/integrations/discord_bot.py` & `POST /api/integrations/discord/interactions`), **Slack Events** (`src/integrations/slack_whatsapp.py` & `POST /api/integrations/slack/events` with HMAC-SHA256 verification), and **WhatsApp Cloud API** (`GET/POST /api/integrations/whatsapp/webhook`) adapters.
+- Upgraded **Chrome Extension v2** (`extension/manifest.json` v0.4.0, `extension/content.js`, `extension/popup.html`, `extension/popup.js`) with persistent WebSocket connection (`/api/ws/{session_id}`), live inline PAD mood badge, and opt-in `MutationObserver` auto-humanization.
+- Packaged publishable SDKs: PyPI-ready `aura-affective` (`sdk/python/pyproject.toml`, `sdk/python/aura_affective/`, `sdk/python/aura_client.py`) and npm-ready `@aura-ai/client` (`sdk/js/package.json`, `sdk/js/index.d.ts`, `sdk/js/auraClient.mjs`).
 
 ---
 

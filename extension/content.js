@@ -1,7 +1,11 @@
 (() => {
   const BAR_ID = "aura-plugin-floating-bar";
-  let sessionId = null;
+  const BADGE_ID = "aura-inline-pad-badge";
+  let sessionId = `ext_${Math.random().toString(36).slice(2, 10)}`;
   let lastUserPrompt = "";
+  let ws = null;
+  let lastHumanizedText = "";
+  let autoDebounceTimer = null;
 
   function findPromptBox() {
     return (
@@ -14,8 +18,8 @@
   function findLastAssistantNode() {
     const selectors = [
       '[data-message-author-role="assistant"]',
-      '.font-claude-message',
-      'message-content',
+      ".font-claude-message",
+      "message-content",
     ];
     for (const sel of selectors) {
       const nodes = document.querySelectorAll(sel);
@@ -47,6 +51,74 @@
     );
   }
 
+  function updatePadBadge(st, occ) {
+    const badge = document.getElementById(BADGE_ID);
+    if (!badge || !st) return;
+    const pad = st.pad || { pleasure: 0, arousal: 0, dominance: 0 };
+    const emoji = st.preferred_emojis?.[0] || "😌";
+    badge.style.borderColor = st.aura_color || "#10b981";
+    badge.textContent = `${st.archetype_label || st.archetype} ${emoji} | ${occ?.emotion || "Balanced"} (${Number(pad.pleasure).toFixed(2)}/${Number(pad.arousal).toFixed(2)})`;
+  }
+
+  async function ensureSocket(baseUrl) {
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      return ws;
+    }
+    const wsUrl = baseUrl.replace(/^http/, "ws") + `/api/ws/${sessionId}`;
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data.state) updatePadBadge(data.state, data.occ);
+        } catch {}
+      };
+      ws.onclose = () => {
+        ws = null;
+      };
+    } catch {
+      ws = null;
+    }
+    return ws;
+  }
+
+  async function humanizeLastNode(humanizeBtn) {
+    const node = findLastAssistantNode();
+    if (!node) return;
+    const txt = (node.innerText || "").trim();
+    if (!txt || txt === lastHumanizedText) return;
+    const cfg = await getConfig();
+    const baseUrl = (cfg.serverUrl || "http://127.0.0.1:8000").replace(/\/$/, "");
+    try {
+      if (humanizeBtn) humanizeBtn.textContent = "Cleaning...";
+      const res = await fetch(`${baseUrl}/api/plugin/sanitize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          raw_response: txt,
+          user_message: lastUserPrompt || "hey",
+          session_id: sessionId,
+          emoji_intensity: cfg.emojiIntensity || "normal",
+        }),
+      });
+      const data = await res.json();
+      if (data.sanitized_response) {
+        lastHumanizedText = data.sanitized_response;
+        node.innerText = data.sanitized_response;
+        if (data.state) updatePadBadge(data.state, null);
+      }
+      if (humanizeBtn) {
+        humanizeBtn.textContent = "Humanized ✓";
+        setTimeout(() => (humanizeBtn.textContent = "Humanize Reply"), 1500);
+      }
+    } catch {
+      if (humanizeBtn) {
+        humanizeBtn.textContent = "Offline";
+        setTimeout(() => (humanizeBtn.textContent = "Humanize Reply"), 1500);
+      }
+    }
+  }
+
   function mountBar() {
     if (document.getElementById(BAR_ID)) return;
     const bar = document.createElement("div");
@@ -57,14 +129,27 @@
       right: "22px",
       zIndex: "99999",
       display: "flex",
+      flexWrap: "wrap",
       gap: "6px",
       alignItems: "center",
-      padding: "6px 8px",
+      padding: "6px 10px",
       borderRadius: "999px",
-      background: "rgba(18, 23, 34, 0.92)",
+      background: "rgba(18, 23, 34, 0.94)",
       border: "1px solid rgba(255,255,255,0.16)",
-      boxShadow: "0 10px 28px rgba(0,0,0,0.4)",
+      boxShadow: "0 10px 28px rgba(0,0,0,0.45)",
       backdropFilter: "blur(8px)",
+    });
+
+    const badge = document.createElement("span");
+    badge.id = BADGE_ID;
+    badge.textContent = "Chill & Grounded 😌 | PAD 0.20/0.00";
+    Object.assign(badge.style, {
+      padding: "4px 9px",
+      borderRadius: "999px",
+      border: "1px solid #10b981",
+      color: "#cbd5e1",
+      fontSize: "11px",
+      fontWeight: "600",
     });
 
     const steerBtn = document.createElement("button");
@@ -106,6 +191,7 @@
       lastUserPrompt = raw;
       const cfg = await getConfig();
       const baseUrl = (cfg.serverUrl || "http://127.0.0.1:8000").replace(/\/$/, "");
+      await ensureSocket(baseUrl);
 
       try {
         steerBtn.textContent = "Steering...";
@@ -125,46 +211,28 @@
         const emoji = data.state?.preferred_emojis?.[0] || "😌";
         steerBtn.style.background = data.state?.aura_color || "#10b981";
         steerBtn.textContent = `${data.state?.archetype || "chill"} ${emoji}`;
+        updatePadBadge(data.state, data.occ);
       } catch {
         steerBtn.textContent = "Aura Offline";
         setTimeout(() => (steerBtn.textContent = "Aura Steer 😌"), 2000);
       }
     };
 
-    humanizeBtn.onclick = async () => {
-      const node = findLastAssistantNode();
-      if (!node || !node.innerText.trim()) {
-        humanizeBtn.textContent = "No reply found";
-        setTimeout(() => (humanizeBtn.textContent = "Humanize Reply"), 1400);
-        return;
-      }
-      const cfg = await getConfig();
-      const baseUrl = (cfg.serverUrl || "http://127.0.0.1:8000").replace(/\/$/, "");
-      try {
-        humanizeBtn.textContent = "Cleaning...";
-        const res = await fetch(`${baseUrl}/api/plugin/sanitize`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            raw_response: node.innerText,
-            user_message: lastUserPrompt || "hey",
-            session_id: sessionId,
-            emoji_intensity: cfg.emojiIntensity || "normal",
-          }),
-        });
-        const data = await res.json();
-        node.innerText = data.sanitized_response;
-        humanizeBtn.textContent = "Humanized ✓";
-        setTimeout(() => (humanizeBtn.textContent = "Humanize Reply"), 1600);
-      } catch {
-        humanizeBtn.textContent = "Offline";
-        setTimeout(() => (humanizeBtn.textContent = "Humanize Reply"), 1600);
-      }
-    };
+    humanizeBtn.onclick = () => humanizeLastNode(humanizeBtn);
 
+    bar.appendChild(badge);
     bar.appendChild(steerBtn);
     bar.appendChild(humanizeBtn);
     document.body.appendChild(bar);
+
+    // Chrome Extension v2: auto-humanize settled assistant replies when enabled in popup settings
+    const observer = new MutationObserver(async () => {
+      const cfg = await getConfig();
+      if (!cfg.autoHumanize) return;
+      clearTimeout(autoDebounceTimer);
+      autoDebounceTimer = setTimeout(() => humanizeLastNode(humanizeBtn), 1100);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
   }
 
   mountBar();
